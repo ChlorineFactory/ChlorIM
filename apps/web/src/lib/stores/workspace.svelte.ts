@@ -9,14 +9,14 @@ import type {
   Member, Message, RegisterRequest, SendMessageRequest, User, Workspace as FolderWorkspace,
 } from '@chiorim/shared'
 import {
-  addPin, api, ApiFailure, errorText, getSession, listBookmarks, listChannelFiles, listPins,
+  addPin, api, ApiFailure, errorText, forkMessage, getSession, listBookmarks, listChannelFiles, listPins,
   messages, regenerateMessage, removeBookmark, removePin, runSlashCommand, saveBookmark,
   sendMessage, toggleReaction,
 } from '$lib/api'
 
 export const scopeKey = (channel: string, thread?: string | null) => thread ? `${channel}/${thread}` : channel
 
-export type RightPanelMode = 'members' | 'thread' | 'pins' | 'files' | 'bookmarks' | 'code' | 'git' | 'terminal'
+export type RightPanelMode = 'members' | 'thread' | 'pins' | 'files' | 'bookmarks' | 'code' | 'git' | 'terminal' | 'memory' | 'artifacts'
 export type SettingsTab = 'profile' | 'security' | 'appearance' | 'bots' | 'providers' | 'members' | 'bridge'
 
 type Feed = {
@@ -86,6 +86,7 @@ export class Workspace {
   bookmarks = $state<Bookmark[]>([])
   bookmarksLoading = $state(false)
   bookmarkIds = $derived(new Set(this.bookmarks.map(item => item.message.id)))
+  activeArtifactId = $state<string | null>(null)
 
   // Global overlays
   settingsTab = $state<SettingsTab | null>(null)
@@ -720,6 +721,20 @@ export class Workspace {
     if (mode === 'pins' && this.activeId) void this.refreshPins(this.activeId)
     if (mode === 'files' && this.activeId) void this.refreshFiles(this.activeId)
     if (mode === 'bookmarks') void this.refreshBookmarks()
+  }
+
+  openArtifact(artifactId?: string) {
+    if (artifactId) this.activeArtifactId = artifactId
+    this.threadId = null
+    this.rightMode = 'artifacts'
+  }
+
+  async forkFromMessage(messageId: string, note?: string) {
+    const forked = await forkMessage(messageId, note)
+    this.applyMessage(forked, true)
+    this.openThread(forked.id)
+    this.toast('已创建分支 Thread（自动继承原历史上下文）', 'success')
+    return forked
   }
 
   async refreshPins(channelId: string) {

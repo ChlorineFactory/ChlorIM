@@ -1283,8 +1283,15 @@ class ChlorIMAdapter(BasePlatformAdapter):
             prompt = self._strip_bot_mention(raw_prompt)
             is_command = prompt.startswith("/")
             work_dir = event.get("work_dir")
-            if work_dir and not is_command:
-                prompt = f"[ChlorIM Workspace Directory: {work_dir}]\n{prompt}"
+            channel_ctx = str(event.get("channel_context") or "").strip()
+            if not is_command:
+                prefix_parts: List[str] = []
+                if work_dir:
+                    prefix_parts.append(f"[ChlorIM Workspace Directory: {work_dir}]")
+                if channel_ctx and "Shared Workspace & Channel Memory" in channel_ctx:
+                    prefix_parts.append(channel_ctx)
+                if prefix_parts:
+                    prompt = "\n\n".join(prefix_parts) + "\n" + prompt
 
             source = self._make_source(
                 chat_id=run.channel_id,

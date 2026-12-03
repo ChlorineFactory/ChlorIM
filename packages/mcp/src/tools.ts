@@ -1,5 +1,6 @@
 import {
   apiErrorSchema, channelCreateSchema, channelListSchema, channelSchema, idSchema, memberListSchema,
+  memoryCreateSchema, memoryListSchema, memorySchema,
   messagePageSchema, messagePatchSchema, messageSchema, pageMessagesSchema, reactionToggleResponseSchema,
   reactionToggleSchema, searchHitListSchema, searchQuerySchema, sendMessageSchema, workspaceListSchema,
 } from '@chiorim/shared'
@@ -48,6 +49,23 @@ export const tools = [
     inputSchema: object({ q: { type: 'string', maxLength: 200 }, channel_id: id, limit }, ['q']) },
   { name: 'list_members', description: 'List members visible to the token, optionally scoped to a channel.',
     inputSchema: object({ channel_id: id }) },
+  {
+    name: 'list_memories',
+    description: 'List shared project/channel memories visible in a workspace or channel.',
+    inputSchema: object({ channel_id: id, workspace_id: id }),
+  },
+  {
+    name: 'save_memory',
+    description: 'Save a persistent shared memory note (architecture decision, convention, or runbook) for all Agents in a workspace/channel.',
+    inputSchema: object({
+      workspace_id: id,
+      channel_id: id,
+      title: { type: 'string', minLength: 1, maxLength: 200 },
+      content: { type: 'string', minLength: 1, maxLength: 16_000 },
+      tags: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 40 }, maxItems: 12 },
+      pinned: { type: 'boolean' },
+    }, ['title', 'content']),
+  },
 ] as const
 
 export type ToolName = typeof tools[number]['name']
@@ -126,6 +144,24 @@ export function createTools(env: NodeJS.ProcessEnv) {
       }
       case 'list_members':
         return { members: await request(args.channel_id === undefined ? '/users' : `/channels/${safeId(args.channel_id, 'channel ID')}/members`, memberListSchema) }
+      case 'list_memories': {
+        const query = new URLSearchParams()
+        if (args.channel_id !== undefined) query.set('channel_id', idSchema.parse(args.channel_id))
+        if (args.workspace_id !== undefined) query.set('workspace_id', idSchema.parse(args.workspace_id))
+        const suffix = query.size ? `?${query}` : ''
+        return { memories: await request(`/memories${suffix}`, memoryListSchema) }
+      }
+      case 'save_memory': {
+        const input = memoryCreateSchema.parse({
+          workspace_id: args.workspace_id,
+          channel_id: args.channel_id,
+          title: args.title,
+          content: args.content,
+          tags: args.tags ?? [],
+          pinned: args.pinned ?? true,
+        })
+        return { memory: await request('/memories', memorySchema, input, 'POST') }
+      }
     }
   }
 }

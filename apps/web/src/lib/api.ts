@@ -2,13 +2,13 @@ import {
   apiErrorSchema, attachmentSchema, bookmarkListSchema, bookmarkSchema, bridgeDeviceListSchema,
   bridgeFsListSchema, channelFileListSchema, clearedSessionsResponseSchema, codeFileResponseSchema, codeTreeResponseSchema,
   fsActionResultSchema, gitCommitResponseSchema, gitDiffResponseSchema, gitStatusResponseSchema,
-  localAgentStatusSchema, messagePageSchema,
+  localAgentStatusSchema, memoryListSchema, memorySchema, messagePageSchema,
   messageSchema, okResponseSchema, pinListSchema, reactionToggleResponseSchema, searchHitListSchema,
   sessionListSchema, sessionResponseSchema, slashCommandResponseSchema, webhookCreatedSchema, webhookListSchema,
 } from '@chiorim/shared'
 import type {
   Attachment, Bookmark, BridgeDevice, BridgeFsList, ChannelFile, CodeFileResponse, CodeTreeResponse,
-  CreatedWebhook, GitCommitResponse, GitDiffResponse, GitStatusResponse, LocalAgentStatus, Message,
+  CreatedWebhook, GitCommitResponse, GitDiffResponse, GitStatusResponse, LocalAgentStatus, Memory, Message,
   ReactionSummary, SearchHit, SendMessageRequest, SessionInfo, SessionResponse, SlashCommandResponse, Webhook,
 } from '@chiorim/shared'
 import { ZodError } from 'zod'
@@ -199,6 +199,26 @@ export const checkoutGitBranch = (channelId: string, branch: string, create = fa
   api(`/channels/${channelId}/git/checkout`, okResponseSchema, 'POST', { branch, create })
 export const discardGitFile = (channelId: string, path: string) =>
   api(`/channels/${channelId}/git/discard`, okResponseSchema, 'POST', { path })
+
+export const listMemories = (scope: { channel_id?: string; workspace_id?: string }): Promise<Memory[]> => {
+  const query = new URLSearchParams()
+  if (scope.channel_id) query.set('channel_id', scope.channel_id)
+  if (scope.workspace_id) query.set('workspace_id', scope.workspace_id)
+  const suffix = query.size ? `?${query}` : ''
+  return api(`/memories${suffix}`, memoryListSchema)
+}
+export const createMemory = (payload: {
+  workspace_id?: string | null; channel_id?: string | null; title: string; content: string; tags?: string[]; pinned?: boolean
+}): Promise<Memory> => api('/memories', memorySchema, 'POST', payload)
+export const updateMemory = (id: string, payload: { title?: string; content?: string; tags?: string[]; pinned?: boolean }): Promise<Memory> =>
+  api(`/memories/${id}`, memorySchema, 'PATCH', payload)
+export const deleteMemory = (id: string) => remove(`/memories/${id}`)
+
+export const synthesizeCouncil = (groupId: string, judge_bot_id: string, prompt?: string): Promise<Message> =>
+  api(`/council/${groupId}/synthesize`, messageSchema, 'POST', { judge_bot_id, ...(prompt?.trim() ? { prompt: prompt.trim() } : {}) })
+
+export const forkMessage = (messageId: string, note?: string): Promise<Message> =>
+  api(`/messages/${messageId}/fork`, messageSchema, 'POST', note?.trim() ? { note: note.trim() } : {})
 
 export async function copyText(text: string) {
   if (navigator.clipboard) {

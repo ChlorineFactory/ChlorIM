@@ -5,8 +5,10 @@
   import { markdownSummary } from '$lib/markdown'
   import type { Workspace } from '$lib/stores/workspace.svelte'
   import Avatar from './Avatar.svelte'
+  import ArtifactDrawer from './ArtifactDrawer.svelte'
   import CodeDrawer from './CodeDrawer.svelte'
   import GitDiffDrawer from './GitDiffDrawer.svelte'
+  import MemoryDrawer from './MemoryDrawer.svelte'
   import TerminalDrawer from './TerminalDrawer.svelte'
 
   let { workspace, channel, canManage, preview }: {
@@ -30,6 +32,10 @@
   <GitDiffDrawer {workspace} {channel} />
 {:else if workspace.rightMode === 'terminal'}
   <TerminalDrawer {workspace} {channel} />
+{:else if workspace.rightMode === 'memory'}
+  <MemoryDrawer {workspace} {channel} />
+{:else if workspace.rightMode === 'artifacts'}
+  <ArtifactDrawer {workspace} {channel} />
 {:else}
 <div class="drawer-scroll">
   {#if workspace.rightMode === 'pins'}

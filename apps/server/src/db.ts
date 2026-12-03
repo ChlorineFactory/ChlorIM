@@ -88,12 +88,15 @@ export const messages = sqliteTable('messages', {
   board_status: text({ enum: ['open', 'done'] }).$type<BoardStatus>(),
   webhook_name: text(),
   bot_hop_count: integer().notNull().default(0),
+  council_group_id: text(),
+  forked_from_message_id: text().references((): AnySQLiteColumn => messages.id, { onDelete: 'set null' }),
   created_at: integer().notNull(), updated_at: integer().notNull(),
 }, t => [
   index('messages_channel_thread_time').on(t.channel_id, t.thread_root_id, t.created_at, t.id),
   index('messages_thread_time').on(t.thread_root_id, t.created_at),
   index('messages_channel_cursor').on(t.channel_id, t.id),
   index('messages_author').on(t.author_id),
+  index('messages_council_group').on(t.council_group_id),
 ])
 export const botSessions = sqliteTable('bot_sessions', {
   bot_id: text().notNull().references(() => bots.user_id, { onDelete: 'cascade' }),
@@ -134,6 +137,18 @@ export const queuedRuns = sqliteTable('queued_runs', {
   sender_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
   created_at: integer().notNull(),
 }, t => [index('queued_runs_bot').on(t.bot_id, t.created_at)])
+export const workspaceMemories = sqliteTable('workspace_memories', {
+  id: text().primaryKey(),
+  workspace_id: text().references(() => workspaces.id, { onDelete: 'cascade' }),
+  channel_id: text().references(() => channels.id, { onDelete: 'cascade' }),
+  title: text().notNull(),
+  content: text().notNull(),
+  tags_json: text({ mode: 'json' }).$type<string[]>().notNull().default([]),
+  pinned: integer({ mode: 'boolean' }).notNull().default(true),
+  created_by: text().notNull().references(() => users.id),
+  created_at: integer().notNull(),
+  updated_at: integer().notNull(),
+}, t => [index('workspace_memories_scope').on(t.workspace_id, t.channel_id, t.pinned)])
 
 const migrations = [`
 CREATE TABLE users (
@@ -288,6 +303,23 @@ INSERT INTO bots_v5 (user_id, mode, owner_id, trigger_policy, provider_id, model
   SELECT user_id, mode, owner_id, trigger_policy, provider_id, model, system_prompt, temperature, context_limit, token_hash, driver_hint, runtime_meta_json, created_at FROM bots;
 DROP TABLE bots;
 ALTER TABLE bots_v5 RENAME TO bots;
+`, `
+CREATE TABLE workspace_memories (
+  id TEXT PRIMARY KEY NOT NULL,
+  workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
+  channel_id TEXT REFERENCES channels(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  pinned INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX workspace_memories_scope ON workspace_memories(workspace_id, channel_id, pinned);
+ALTER TABLE messages ADD COLUMN council_group_id TEXT;
+ALTER TABLE messages ADD COLUMN forked_from_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL;
+CREATE INDEX messages_council_group ON messages(council_group_id);
 `]
 
 export type Database = BetterSQLite3Database
@@ -372,3 +404,4 @@ export type ChannelRow = typeof channels.$inferSelect
 export type MessageRow = typeof messages.$inferSelect
 export type ProviderRow = typeof providers.$inferSelect
 export type WebhookRow = typeof webhooks.$inferSelect
+export type WorkspaceMemoryRow = typeof workspaceMemories.$inferSelect

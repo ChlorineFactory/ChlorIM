@@ -4,7 +4,7 @@ import {
   bridgeDeviceSchema, bridgeFsListSchema, channelFileSchema, channelSchema, codeFileResponseSchema, codeTreeResponseSchema,
   displayNameSchema, driverSchema, gitCommitResponseSchema, gitDiffResponseSchema, gitStatusResponseSchema,
   idSchema, inviteSchema,
-  localAgentStatusSchema, memberSchema, messageSchema, permissionModeSchema, presenceStatusSchema, providerSchema, providerTypeSchema,
+  localAgentStatusSchema, memberSchema, memorySchema, messageSchema, permissionModeSchema, presenceStatusSchema, providerSchema, providerTypeSchema,
   reactionSummarySchema, searchHitSchema, sessionInfoSchema, timestampSchema, triggerPolicySchema,
   usernameSchema, userSchema, webhookSchema, workDirSchema, workspaceSchema,
 } from './domain.js'
@@ -194,10 +194,33 @@ export const gitCheckoutSchema = z.object({
 export const gitDiscardSchema = z.object({
   path: z.string().trim().min(1).max(4096),
 })
+export const memoryCreateSchema = z.object({
+  workspace_id: idSchema.nullable().optional(),
+  channel_id: idSchema.nullable().optional(),
+  title: z.string().trim().min(1).max(200),
+  content: z.string().trim().min(1).max(16_000),
+  tags: z.array(z.string().trim().min(1).max(40)).max(12).default([]),
+  pinned: z.boolean().default(true),
+})
+export const memoryPatchSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  content: z.string().trim().min(1).max(16_000),
+  tags: z.array(z.string().trim().min(1).max(40)).max(12),
+  pinned: z.boolean(),
+}).partial()
+export const memoryListSchema = z.array(memorySchema)
+export const councilSynthesizeSchema = z.object({
+  judge_bot_id: idSchema,
+  prompt: z.string().trim().max(4000).optional(),
+})
+export const forkMessageSchema = z.object({
+  note: z.string().trim().max(2000).optional(),
+})
 export {
   bridgeFsListSchema, localAgentStatusSchema,
   codeTreeResponseSchema, codeFileResponseSchema,
   gitStatusResponseSchema, gitDiffResponseSchema, gitCommitResponseSchema,
+  memorySchema,
 }
 
 export const apiErrorSchema = z.object({

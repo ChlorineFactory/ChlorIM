@@ -7,6 +7,7 @@ import { bots, botSessions, channels, messages, providers, queuedRuns, users } f
 import type { BotRow, ChannelRow, Database, MessageRow } from './db.js'
 import { fail } from './errors.js'
 import type { LocalRunner } from './local-runner.js'
+import { buildMemoryContext } from './memory.js'
 import { providerError, runProvider } from './providers.js'
 import { writeSocket } from './realtime.js'
 import type { BridgeConnection, createRealtime } from './realtime.js'
@@ -240,24 +241,39 @@ export function createEngine(db: Database, chat: ReturnType<typeof createChat>, 
   }
 
   function dispatch(room: ChannelRow, bot: BotRow, row: MessageRow, source: MessageRow, sender: User) {
-    const history = chat.listMessages(room.id, source.thread_root_id, bot.context_limit, undefined, source.id).reverse()
+    let history = chat.listMessages(room.id, source.thread_root_id, bot.context_limit, undefined, source.id).reverse()
+    // If this thread was forked from an earlier message, inherit conversation context up through the fork point.
+    if (source.thread_root_id && history.length < bot.context_limit) {
+      const rootMsg = db.select().from(messages).where(eq(messages.id, source.thread_root_id)).get()
+      if (rootMsg?.forked_from_message_id) {
+        const origin = db.select().from(messages).where(eq(messages.id, rootMsg.forked_from_message_id)).get()
+        if (origin && origin.channel_id === room.id) {
+          const remaining = bot.context_limit - history.length
+          const inherited = chat.listMessages(room.id, origin.thread_root_id, remaining, undefined, origin.id).reverse()
+          const seen = new Set(history.map(item => item.id))
+          history = [...inherited.filter(item => !seen.has(item.id)), ...history]
+        }
+      }
+    }
     const context = history.map(entry => {
       const { author, content, created_at } = chat.dto(entry)
       return { author_username: author.username, author_name: author.display_name, author_kind: author.kind,
         content: withAttachmentNames(content.slice(0, 60_000), entry.blocks_json), created_at }
     })
     const workDir = chat.effectiveWorkDir(room)
+    const sharedMemory = buildMemoryContext(db, room.workspace_id, room.id)
     const actionGuide = bot.mode === 'local'
       ? [
         `ChiorIM context: channel_id=${room.id}${room.workspace_id ? `, workspace_id=${room.workspace_id}` : ''}, trigger_message_id=${source.id}.`,
         'You can interact with ChiorIM directly using $CHIORIM_URL with header "Authorization: Bearer $CHIORIM_TOKEN":',
         '- List folder groups/channels: GET /api/workspaces, GET /api/channels',
+        '- Read/save shared project memory: GET /api/memories?channel_id=..., POST /api/memories {"channel_id":"...","title":"...","content":"..."}',
         '- Create channel: POST /api/channels {"type":"public"|"private"|"board","name":"...","workspace_id":"...","topic":"...","work_dir":"..."}',
         '- Post or quote/thread reply: POST /api/channels/{channel_id}/messages {"content":"...","thread_root_id?":"...","reply_to_id?":"..."}',
         '- React with emoji: POST /api/messages/{message_id}/reactions {"emoji":"👍"}',
       ].join('\n')
       : ''
-    const contextNotes = [room.system_context, workDir ? `Workspace directory: ${workDir}` : '', actionGuide].filter(Boolean).join('\n\n')
+    const contextNotes = [room.system_context, sharedMemory, workDir ? `Workspace directory: ${workDir}` : '', actionGuide].filter(Boolean).join('\n\n')
     const run: Run = {
       request: {
         type: 'run.start', run_id: randomUUID(), message_id: row.id, channel_id: room.id, thread_root_id: row.thread_root_id,
@@ -278,7 +294,7 @@ export function createEngine(db: Database, chat: ReturnType<typeof createChat>, 
     else { queues.set(key, [run]); start(run) }
   }
 
-  function trigger(source: MessageRow, selected?: ReadonlySet<string>) {
+  function trigger(source: MessageRow, selected?: ReadonlySet<string>, options?: { councilGroupId?: string }) {
     if (closed || source.bot_hop_count >= MAX_BOT_HOPS) return
     const room = chat.channelRow(source.channel_id)
     const sender = chat.dto(source).author
@@ -332,6 +348,7 @@ export function createEngine(db: Database, chat: ReturnType<typeof createChat>, 
         channel_id: room.id, thread_root_id: source.thread_root_id, author_id: bot.user_id, reply_to_id: source.id,
         status: 'streaming', bot_hop_count: source.bot_hop_count + 1,
         board_status: room.type === 'board' && !source.thread_root_id ? 'open' : null,
+        council_group_id: options?.councilGroupId ?? null,
         error_message: null,
       })
       if (offline) {

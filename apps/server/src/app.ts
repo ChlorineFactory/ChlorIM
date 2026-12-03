@@ -16,6 +16,7 @@ import { ApiFailure, fail } from './errors.js'
 import { createLocalRunner } from './local-runner.js'
 import type { LocalAgentOptions, LocalRunner } from './local-runner.js'
 import { registerManagement } from './management.js'
+import { registerMemories } from './memory.js'
 import { createRealtime } from './realtime.js'
 import { createSecretBox, loadSecret } from './security.js'
 import { registerUploads } from './uploads.js'
@@ -160,11 +161,12 @@ export function createApp(options: ServerOptions = {}): ChiorApp {
       validate()
       c.set('recheckAuth', validate)
       const read = method === 'GET' && (
-        ['/api/workspaces', '/api/channels', '/api/search', '/api/users'].includes(path) || /^\/api\/channels\/[^/]+\/(?:messages|members)$/.test(path)
+        ['/api/workspaces', '/api/channels', '/api/search', '/api/users', '/api/memories'].includes(path) || /^\/api\/channels\/[^/]+\/(?:messages|members)$/.test(path)
       )
       const write = (method === 'POST' && (
         path === '/api/uploads'
         || path === '/api/channels'
+        || path === '/api/memories'
         || /^\/api\/channels\/[^/]+\/messages$/.test(path)
         || /^\/api\/messages\/[^/]+\/reactions$/.test(path)
       )) || (method === 'PATCH' && /^\/api\/messages\/[^/]+$/.test(path))
@@ -187,6 +189,7 @@ export function createApp(options: ServerOptions = {}): ChiorApp {
   registerAuth(app, services, optionalUser)
   const chatRoutes = registerChat(app, services)
   registerManagement(app, services, chatRoutes)
+  registerMemories(app, services)
   registerWorkbench(app, services)
   registerWebhooks(app, services)
   registerUploads(app, services.dataDir, uploadLimit, publicUploads)

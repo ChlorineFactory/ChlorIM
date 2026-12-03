@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    Bookmark, Brain, Check, CheckCircle2, ChevronDown, Circle, Clock, CornerUpLeft, HelpCircle, MessageSquare,
+    Bookmark, Brain, Check, CheckCircle2, ChevronDown, Circle, Clock, CornerUpLeft, GitFork, HelpCircle, Layers, MessageSquare,
     MoreHorizontal, Pencil, Pin, PinOff, Quote, RotateCcw, Send, ShieldAlert, SmilePlus, Square, Trash2, Webhook, Wrench, X,
   } from 'lucide-svelte'
   import type { Attachment as FileAttachment, Message, User } from '@chiorim/shared'
@@ -9,6 +9,7 @@
   import Attachment from './Attachment.svelte'
   import Markdown from './Markdown.svelte'
   import { api, errorText, remove, respondPrompt } from '$lib/api'
+  import { extractMessageArtifacts } from '$lib/artifacts'
   import { formatStamp, formatTime } from '$lib/format'
   import { QUICK_EMOJIS } from '$lib/presets'
   import type { Workspace } from '$lib/stores/workspace.svelte'
@@ -39,6 +40,7 @@
   const failedToolCount = $derived(toolCalls.filter(block => block.status === 'error').length)
   const promptBlocks = $derived(message.blocks.filter(block => block.type === 'prompt'))
   const hasFiles = $derived(message.blocks.some(block => block.type === 'attachment'))
+  const artifacts = $derived(message.status === 'done' ? extractMessageArtifacts(message) : [])
 
   let editing = $state(false)
   let emojiOpen = $state(false)
@@ -147,6 +149,7 @@
           <span class="edited-tag">(已编辑)</span>
         {/if}
         {#if pinned}<Pin size={12} class="pin-indicator" />{/if}
+        {#if message.forked_from_message_id}<span class="bot-tag fork-tag"><GitFork size={10} /> 分支</span>{/if}
         {#if isBoard && !message.thread_root_id && message.board_status}
           <button type="button" class="board-chip" class:done={message.board_status === 'done'}
             onclick={() => action(() => workspace.setBoardStatus(message, message.board_status === 'done' ? 'open' : 'done'))}>
@@ -259,6 +262,16 @@
       </form>
     {:else if message.content}
       <Markdown content={message.content} />
+      {#if artifacts.length}
+        <div class="artifact-chips">
+          {#each artifacts as art (art.id)}
+            <button type="button" class="artifact-chip" onclick={() => workspace.openArtifact(art.id)}>
+              <Layers size={12} />
+              <span>画布预览 · {art.title}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
     {/if}
 
     {#if hasFiles}
@@ -352,6 +365,10 @@
           <CornerUpLeft size={14} />
         </button>
       {/if}
+      <button class="icon-button" type="button" title="从此消息分叉新分支" aria-label="从此消息分叉"
+        onclick={() => { mobileActions = false; void action(() => workspace.forkFromMessage(message.id)) }}>
+        <GitFork size={14} />
+      </button>
       <button class="icon-button" class:bookmarked type="button" title={bookmarked ? '取消收藏' : '收藏消息'} aria-label={bookmarked ? '取消收藏' : '收藏消息'}
         onclick={() => { mobileActions = false; void action(() => workspace.toggleBookmark(message)) }}>
         <Bookmark size={14} />

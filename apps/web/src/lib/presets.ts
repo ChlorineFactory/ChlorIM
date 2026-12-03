@@ -123,9 +123,10 @@ export type SlashCommandItem = {
 }
 
 export const SLASH_COMMANDS: SlashCommandItem[] = [
+  { name: '/council', usage: '/council @bot1 @bot2 <问题>', description: '多模型并行回答与并排对比评判', insert: '/council @' },
+  { name: '/ask', usage: '/ask @bot1 @bot2 <问题>', description: '同时向多个 Bot 提问', insert: '/ask @' },
   { name: '/reset', usage: '/reset [@bot]', description: '清除当前频道/Thread 的 Bot 会话', insert: '/reset ' },
   { name: '/model', usage: '/model @bot <model>', description: '切换模型 Bot 的模型', insert: '/model @' },
-  { name: '/ask', usage: '/ask @bot1 @bot2 <问题>', description: '同时向多个 Bot 提问', insert: '/ask @' },
   { name: '/status', usage: '/status', description: '查看频道内 Bot 状态', insert: '/status' },
 ]
 

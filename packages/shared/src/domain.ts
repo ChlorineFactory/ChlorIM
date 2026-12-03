@@ -192,7 +192,22 @@ export const messageSchema = z.object({
   board_status: boardStatusSchema.nullable(), webhook_name: z.string().nullable(),
   reactions: z.array(reactionSummarySchema),
   bot_hop_count: z.number().int().nonnegative(), reply_count: z.number().int().nonnegative(),
+  council_group_id: idSchema.nullable().optional().default(null),
+  forked_from_message_id: idSchema.nullable().optional().default(null),
   created_at: timestampSchema, updated_at: timestampSchema,
+})
+export const memorySchema = z.object({
+  id: idSchema,
+  workspace_id: idSchema.nullable(),
+  channel_id: idSchema.nullable(),
+  title: z.string().trim().min(1).max(200),
+  content: z.string().max(16_000),
+  tags: z.array(z.string().min(1).max(40)).max(12),
+  pinned: z.boolean(),
+  created_by: idSchema,
+  author_name: z.string(),
+  created_at: timestampSchema,
+  updated_at: timestampSchema,
 })
 export const contextEntrySchema = z.object({
   author_username: usernameSchema, author_name: displayNameSchema, author_kind: userKindSchema,
@@ -287,3 +302,4 @@ export type Bookmark = z.infer<typeof bookmarkSchema>
 export type ChannelFile = z.infer<typeof channelFileSchema>
 export type Webhook = z.infer<typeof webhookSchema>
 export type SearchHit = z.infer<typeof searchHitSchema>
+export type Memory = z.infer<typeof memorySchema>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    Bell, BellOff, Bookmark, Code2, FolderOpen, GitBranch, LayoutGrid, List, Menu, MessageSquare, MessageSquarePlus,
+    Bell, BellOff, Bookmark, BookOpen, Code2, FolderOpen, GitBranch, Layers, LayoutGrid, List, Menu, MessageSquare, MessageSquarePlus,
     PanelRightClose, PanelRightOpen, Pin, Plus, Search, Settings2, Terminal as TerminalIcon, UsersRound, X,
   } from 'lucide-svelte'
   import type { Attachment, Workspace as FolderGroup } from '@chiorim/shared'
@@ -44,7 +44,9 @@
   const channelTitle = $derived(channel?.type === 'dm' ? peer?.display_name ?? '私聊' : channel?.name ?? '')
   const thread = $derived(workspace.threadId)
   const showingSpecialRight = $derived(workspace.rightMode !== 'members')
-  const showingWorkbench = $derived(workspace.rightMode === 'code' || workspace.rightMode === 'git' || workspace.rightMode === 'terminal')
+  const showingWorkbench = $derived(
+    workspace.rightMode === 'code' || workspace.rightMode === 'git' || workspace.rightMode === 'terminal' || workspace.rightMode === 'artifacts',
+  )
   const channelWorkspace = $derived(channel?.workspace_id ? workspace.workspaces.find(ws => ws.id === channel.workspace_id) : undefined)
   const canOpenTerminal = $derived(Boolean(workspace.user?.is_admin && channel?.effective_work_dir && !channelWorkspace?.host_bot_id))
   const openRight = $derived(rightOpen || showingSpecialRight)
@@ -64,6 +66,8 @@
     code: '代码预览',
     git: 'Git Diff',
     terminal: '频道终端',
+    memory: '共享记忆',
+    artifacts: 'Artifacts 画布',
   }[workspace.rightMode])
 
   function openModal(next: Modal) {
@@ -184,6 +188,16 @@
             {/if}
           {/if}
 
+          <button type="button" class="icon-button" class:active-icon={workspace.rightMode === 'memory'}
+            title="工作区/频道共享记忆" aria-label="共享记忆" onclick={() => toggleRightMode('memory')}>
+            <BookOpen size={16} />
+          </button>
+
+          <button type="button" class="icon-button" class:active-icon={workspace.rightMode === 'artifacts'}
+            title="Live Artifacts 画布预览" aria-label="Artifacts 画布" onclick={() => toggleRightMode('artifacts')}>
+            <Layers size={16} />
+          </button>
+
           {#if channel.type === 'board'}
             <button type="button" class="icon-button" class:active-icon={boardCardMode}
               title={boardCardMode ? '切换为聊天流' : '切换为卡片墙'}
@@ -264,6 +278,8 @@
           {:else if workspace.rightMode === 'code'}<Code2 size={15} />
           {:else if workspace.rightMode === 'git'}<GitBranch size={15} />
           {:else if workspace.rightMode === 'terminal'}<TerminalIcon size={15} />
+          {:else if workspace.rightMode === 'memory'}<BookOpen size={15} />
+          {:else if workspace.rightMode === 'artifacts'}<Layers size={15} />
           {:else}<UsersRound size={15} />{/if}
           <h2>{rightTitle}</h2>
           {#if workspace.rightMode === 'members'}<span class="panel-count">{channel.member_count}</span>{/if}

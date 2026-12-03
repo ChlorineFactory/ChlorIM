@@ -1,5 +1,6 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
-import { idSchema, slashCommandSchema } from '@chiorim/shared'
+import { randomUUID } from 'node:crypto'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
+import { councilSynthesizeSchema, forkMessageSchema, idSchema, slashCommandSchema } from '@chiorim/shared'
 import type { App, Services } from './app.js'
 import { bots, messages } from './db.js'
 import { body, fail, parse } from './errors.js'
@@ -69,16 +70,71 @@ export function registerCommands(app: App, { db, chat, engine, realtime }: Servi
       realtime.memberUpdated(user.id)
       return c.json({ ok: true as const, message: `@${user.username} now uses ${rest[1]}` })
     }
-    if (prefix === '/ask') {
+    if (prefix === '/ask' || prefix === '/council') {
       const tail = command.slice(prefix.length).trimStart()
       const targets = /^((?:@[a-z0-9_-]{2,32}\s+)+)(\S[\s\S]*)$/i.exec(tail)
-      if (!targets || /^(?:@[a-z0-9_-]{2,32}\s*)+$/i.test(targets[2])) fail(400, 'INVALID_COMMAND', 'Use /ask @bot <question>')
+      if (!targets || /^(?:@[a-z0-9_-]{2,32}\s*)+$/i.test(targets[2])) {
+        fail(400, 'INVALID_COMMAND', prefix === '/council' ? 'Use /council @bot1 @bot2 <question>' : 'Use /ask @bot <question>')
+      }
       const selected = targets[1].trim().split(/\s+/).map(botAt)
       if (selected.some(({ user }) => user.disabled)) fail(400, 'BOT_DISABLED', 'A selected Bot is disabled')
       const { row, message } = chat.send(actor, room.id, { content: tail, thread_root_id })
-      engine.trigger(row, new Set(selected.map(({ user }) => user.id)))
-      return c.json({ ok: true as const, message: 'Question sent', created_message: message })
+      const councilGroupId = prefix === '/council' ? randomUUID() : undefined
+      engine.trigger(row, new Set(selected.map(({ user }) => user.id)), councilGroupId ? { councilGroupId } : undefined)
+      return c.json({ ok: true as const, message: prefix === '/council' ? 'Council started' : 'Question sent', created_message: message })
     }
-    fail(400, 'INVALID_COMMAND', 'Use /reset, /model, /ask or /status')
+    fail(400, 'INVALID_COMMAND', 'Use /reset, /model, /ask, /council or /status')
+  })
+
+  app.post('/api/council/:groupId/synthesize', async c => {
+    const actor = c.get('user')
+    const groupId = parse(idSchema, c.req.param('groupId'))
+    const input = await body(c, councilSynthesizeSchema)
+    const entries = db.select().from(messages)
+      .where(and(eq(messages.council_group_id, groupId), eq(messages.status, 'done')))
+      .orderBy(asc(messages.created_at), asc(messages.id))
+      .all()
+    if (!entries.length) fail(404, 'COUNCIL_NOT_FOUND', 'No completed Council responses found for this group')
+    const channelId = entries[0].channel_id
+    const threadRootId = entries[0].thread_root_id
+    chat.access(channelId, actor.id)
+    const judge = chat.memberBots(channelId).find(({ user }) => user.id === input.judge_bot_id && !user.disabled)
+    if (!judge) fail(400, 'BOT_UNAVAILABLE', 'Selected judge Bot is not active in this channel')
+    const question = entries[0].reply_to_id
+      ? db.select({ content: messages.content }).from(messages).where(eq(messages.id, entries[0].reply_to_id)).get()?.content
+      : undefined
+    const sections = entries.map(entry => {
+      const dto = chat.dto(entry)
+      return `### @${dto.author.username} (${dto.author.display_name})\n${entry.content.slice(0, 12_000)}`
+    })
+    const prompt = [
+      `@${judge.user.username} 请综合对比以下多位 Agent 的回答，指出各自优缺点并给出最终建议：`,
+      ...(question ? [`**原始问题**：${question.slice(0, 4000)}`] : []),
+      ...(input.prompt ? [`**补充要求**：${input.prompt}`] : []),
+      ...sections,
+    ].join('\n\n')
+    const { row, message } = chat.send(actor, channelId, { content: prompt, thread_root_id: threadRootId, reply_to_id: entries[0].reply_to_id })
+    engine.trigger(row, new Set([judge.user.id]))
+    return c.json(message, 201)
+  })
+
+  app.post('/api/messages/:id/fork', async c => {
+    const actor = c.get('user')
+    const target = chat.messageRow(c.req.param('id'))
+    const room = chat.access(target.channel_id, actor.id)
+    const input = await body(c, forkMessageSchema)
+    const preview = target.content.replace(/\s+/g, ' ').trim().slice(0, 120)
+    const content = input.note || `🔀 从历史消息分叉出新分支：${preview ? `「${preview}」` : '(附件消息)'}`
+    const row = chat.insert({
+      channel_id: room.id,
+      thread_root_id: null,
+      reply_to_id: target.id,
+      forked_from_message_id: target.id,
+      author_id: actor.id,
+      content,
+      board_status: room.type === 'board' ? 'open' : null,
+      blocks_json: [],
+    })
+    return c.json(chat.created(row), 201)
   })
 }

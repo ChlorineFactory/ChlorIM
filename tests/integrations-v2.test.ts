@@ -123,7 +123,7 @@ test('uses bot credentials for MCP stdio and enforces membership, endpoint restr
     .toMatchObject({ protocolVersion: '2025-11-25', capabilities: { tools: {} } })
   write({ jsonrpc: '2.0', method: 'notifications/initialized' })
   expect((await rpc('tools/list')).tools.map((tool: { name: string }) => tool.name))
-    .toEqual(['list_workspaces', 'list_channels', 'create_channel', 'read_messages', 'post_message', 'edit_message', 'react_message', 'search_messages', 'list_members'])
+    .toEqual(['list_workspaces', 'list_channels', 'create_channel', 'read_messages', 'post_message', 'edit_message', 'react_message', 'search_messages', 'list_members', 'list_memories', 'save_memory'])
   expect((await call('list_channels')).channels.map((channel: Channel) => channel.id)).toEqual([room.id])
   const workspaces = (await call('list_workspaces')).workspaces as { id: string }[]
   expect(workspaces.length).toBeGreaterThanOrEqual(1)

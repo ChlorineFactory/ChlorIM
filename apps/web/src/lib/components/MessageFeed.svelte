@@ -5,6 +5,7 @@
   import { dayKey, formatDay, formatTime } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
   import MessageRow from './MessageRow.svelte'
+  import CouncilGroup from './CouncilGroup.svelte'
   import Markdown from './Markdown.svelte'
   import Avatar from './Avatar.svelte'
   import AttachmentView from './Attachment.svelte'
@@ -15,6 +16,34 @@
 
   const feed = $derived(workspace.feed(channel.id, thread))
   const rows = $derived(feed?.rows ?? [])
+  const feedBlocks = $derived.by(() => {
+    const out: Array<
+      | { kind: 'single'; row: typeof rows[number]; prev: typeof rows[number] | undefined }
+      | { kind: 'council'; groupId: string; rows: typeof rows; prev: typeof rows[number] | undefined }
+    > = []
+    let i = 0
+    while (i < rows.length) {
+      const current = rows[i]
+      const prev = rows[i - 1]
+      if (current.council_group_id) {
+        const gid = current.council_group_id
+        const batch = [current]
+        while (i + 1 < rows.length && rows[i + 1].council_group_id === gid) {
+          i++
+          batch.push(rows[i])
+        }
+        if (batch.length >= 2) {
+          out.push({ kind: 'council', groupId: gid, rows: batch, prev })
+        } else {
+          out.push({ kind: 'single', row: current, prev })
+        }
+      } else {
+        out.push({ kind: 'single', row: current, prev })
+      }
+      i++
+    }
+    return out
+  })
   const pending = $derived(workspace.pending.filter(row => row.channel === channel.id && (row.payload.thread_root_id ?? null) === thread))
   const root = $derived(thread ? workspace.findMessage(thread) : undefined)
   const title = $derived(channel.type === 'dm' ? channel.dm_peer?.display_name ?? '私聊' : channel.name)
@@ -143,19 +172,29 @@
         <div class="feed-status">暂无回复</div>
       {/if}
 
-      {#each rows as row, index (row.id)}
-        {@const previous = rows[index - 1]}
-        {@const newDay = !previous || dayKey(previous.created_at) !== dayKey(row.created_at)}
-        {@const group = !thread && !newDay && !row.reply_to_id && !row.webhook_name && !previous.webhook_name &&
-          previous.author_id === row.author_id && row.created_at - previous.created_at <= 300_000 &&
-          previous.status === 'done' && row.status === 'done' && channel.type !== 'board'}
-        {#if newDay}
-          <div class="date-divider"><time datetime={new Date(row.created_at).toISOString()}>{formatDay(row.created_at)}</time></div>
+      {#each feedBlocks as item (item.kind === 'council' ? 'council:' + item.groupId : item.row.id)}
+        {#if item.kind === 'council'}
+          {@const first = item.rows[0]}
+          {@const newDay = !item.prev || dayKey(item.prev.created_at) !== dayKey(first.created_at)}
+          {#if newDay}
+            <div class="date-divider"><time datetime={new Date(first.created_at).toISOString()}>{formatDay(first.created_at)}</time></div>
+          {/if}
+          <CouncilGroup messages={item.rows} groupId={item.groupId} {workspace} {preview} />
+        {:else}
+          {@const row = item.row}
+          {@const previous = item.prev}
+          {@const newDay = !previous || dayKey(previous.created_at) !== dayKey(row.created_at)}
+          {@const group = !thread && !newDay && !row.reply_to_id && !row.webhook_name && !previous.webhook_name &&
+            previous.author_id === row.author_id && row.created_at - previous.created_at <= 300_000 &&
+            previous.status === 'done' && row.status === 'done' && channel.type !== 'board'}
+          {#if newDay}
+            <div class="date-divider"><time datetime={new Date(row.created_at).toISOString()}>{formatDay(row.created_at)}</time></div>
+          {/if}
+          {#if unreadMarker && row.id === unreadMarker}
+            <div class="unread-divider"><span>新消息</span></div>
+          {/if}
+          <MessageRow message={row} {group} {workspace} {preview} isBoard={channel.type === 'board'} />
         {/if}
-        {#if unreadMarker && row.id === unreadMarker}
-          <div class="unread-divider"><span>新消息</span></div>
-        {/if}
-        <MessageRow message={row} {group} {workspace} {preview} isBoard={channel.type === 'board'} />
       {/each}
 
       {#each pending as row (row.nonce)}
