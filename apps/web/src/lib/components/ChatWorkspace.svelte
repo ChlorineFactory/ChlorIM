@@ -1,7 +1,7 @@
 <script lang="ts">
   import {
-    Bell, BellOff, Bookmark, FolderOpen, LayoutGrid, List, Menu, MessageSquare, MessageSquarePlus,
-    PanelRightClose, PanelRightOpen, Pin, Plus, Search, Settings2, UsersRound, X,
+    Bell, BellOff, Bookmark, Code2, FolderOpen, GitBranch, LayoutGrid, List, Menu, MessageSquare, MessageSquarePlus,
+    PanelRightClose, PanelRightOpen, Pin, Plus, Search, Settings2, Terminal as TerminalIcon, UsersRound, X,
   } from 'lucide-svelte'
   import type { Attachment, Workspace as FolderGroup } from '@chiorim/shared'
   import { copyText, errorText } from '$lib/api'
@@ -44,6 +44,9 @@
   const channelTitle = $derived(channel?.type === 'dm' ? peer?.display_name ?? '私聊' : channel?.name ?? '')
   const thread = $derived(workspace.threadId)
   const showingSpecialRight = $derived(workspace.rightMode !== 'members')
+  const showingWorkbench = $derived(workspace.rightMode === 'code' || workspace.rightMode === 'git' || workspace.rightMode === 'terminal')
+  const channelWorkspace = $derived(channel?.workspace_id ? workspace.workspaces.find(ws => ws.id === channel.workspace_id) : undefined)
+  const canOpenTerminal = $derived(Boolean(workspace.user?.is_admin && channel?.effective_work_dir && !channelWorkspace?.host_bot_id))
   const openRight = $derived(rightOpen || showingSpecialRight)
   const selectedMember = $derived(workspace.allMembers.find(member => member.id === memberId))
   const dmCandidates = $derived(workspace.members.filter(member => {
@@ -58,6 +61,9 @@
     pins: '置顶消息',
     files: '频道文件',
     bookmarks: '收藏夹',
+    code: '代码预览',
+    git: 'Git Diff',
+    terminal: '频道终端',
   }[workspace.rightMode])
 
   function openModal(next: Modal) {
@@ -116,7 +122,7 @@
   }
 </script>
 
-<div class="discord-shell" class:right-hidden={!openRight} class:has-thread={showingSpecialRight}>
+<div class="discord-shell" class:right-hidden={!openRight} class:has-thread={showingSpecialRight} class:has-workbench={showingWorkbench}>
   <Sidebar {workspace} open={drawer} close={() => { drawer = false }}
     openNewFolder={() => openModal('new-folder')}
     {openEditFolder}
@@ -161,6 +167,23 @@
         </div>
 
         <div class="header-actions">
+          {#if channel.effective_work_dir}
+            <button type="button" class="icon-button" class:active-icon={workspace.rightMode === 'code'}
+              title="代码文件树与预览" aria-label="代码预览" onclick={() => toggleRightMode('code')}>
+              <Code2 size={16} />
+            </button>
+            <button type="button" class="icon-button" class:active-icon={workspace.rightMode === 'git'}
+              title="Git 状态与 Diff" aria-label="Git Diff" onclick={() => toggleRightMode('git')}>
+              <GitBranch size={16} />
+            </button>
+            {#if canOpenTerminal}
+              <button type="button" class="icon-button" class:active-icon={workspace.rightMode === 'terminal'}
+                title="频道内嵌终端" aria-label="频道终端" onclick={() => toggleRightMode('terminal')}>
+                <TerminalIcon size={16} />
+              </button>
+            {/if}
+          {/if}
+
           {#if channel.type === 'board'}
             <button type="button" class="icon-button" class:active-icon={boardCardMode}
               title={boardCardMode ? '切换为聊天流' : '切换为卡片墙'}
@@ -238,6 +261,9 @@
           {:else if workspace.rightMode === 'pins'}<Pin size={15} />
           {:else if workspace.rightMode === 'files'}<FolderOpen size={15} />
           {:else if workspace.rightMode === 'bookmarks'}<Bookmark size={15} />
+          {:else if workspace.rightMode === 'code'}<Code2 size={15} />
+          {:else if workspace.rightMode === 'git'}<GitBranch size={15} />
+          {:else if workspace.rightMode === 'terminal'}<TerminalIcon size={15} />
           {:else}<UsersRound size={15} />{/if}
           <h2>{rightTitle}</h2>
           {#if workspace.rightMode === 'members'}<span class="panel-count">{channel.member_count}</span>{/if}

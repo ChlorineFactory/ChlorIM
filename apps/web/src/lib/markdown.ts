@@ -90,3 +90,23 @@ export function markdownSummary(content: string) {
   })
   return fragment.textContent?.trim() ?? ''
 }
+
+export function highlightCodeLines(content: string, language: string): string[] {
+  const lang = language && hljs.getLanguage(language) ? language : ''
+  const highlighted = lang
+    ? hljs.highlight(content, { language: lang, ignoreIllegals: true }).value
+    : escape(content)
+  const rawLines = highlighted.split('\n')
+  const openTags: string[] = []
+  return rawLines.map(line => {
+    const prefix = openTags.join('')
+    const tagRe = /<\/?span(?:\s+class="[^"]*")?>/g
+    let match: RegExpExecArray | null
+    while ((match = tagRe.exec(line)) !== null) {
+      if (match[0].startsWith('</')) openTags.pop()
+      else openTags.push(match[0])
+    }
+    const suffix = '</span>'.repeat(openTags.length)
+    return prefix + line + suffix
+  })
+}

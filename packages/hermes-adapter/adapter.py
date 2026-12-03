@@ -22,6 +22,7 @@ import mimetypes
 import os
 import re
 import socket
+import subprocess
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import urllib.parse
@@ -1002,7 +1003,7 @@ class ChlorIMAdapter(BasePlatformAdapter):
                     "driver": "hermes",
                     "cwd": self.cwd,
                     "allowed_roots": self.allowed_roots,
-                    "version": "0.4.6",
+                    "version": "0.5.0",
                 })
                 self._mark_connected()
                 self._ready_event.set()
@@ -1012,6 +1013,27 @@ class ChlorIMAdapter(BasePlatformAdapter):
                 asyncio.create_task(
                     self._handle_fs_list(event.get("request_id", ""), event.get("path")),
                     name="chlorim-fs-list",
+                )
+            elif kind == "fs.tree":
+                asyncio.create_task(
+                    self._handle_fs_tree(event.get("request_id", ""), event.get("path")),
+                    name="chlorim-fs-tree",
+                )
+            elif kind == "fs.read":
+                asyncio.create_task(
+                    self._handle_fs_read(event.get("request_id", ""), event.get("path", ""), int(event.get("max_bytes") or 524288)),
+                    name="chlorim-fs-read",
+                )
+            elif kind == "git.exec":
+                asyncio.create_task(
+                    self._handle_git_exec(
+                        event.get("request_id", ""),
+                        event.get("cwd", ""),
+                        event.get("op", "status"),
+                        event.get("path"),
+                        bool(event.get("staged")),
+                    ),
+                    name="chlorim-git-exec",
                 )
             elif kind == "run.start":
                 self._spawn_run(event)
@@ -1083,6 +1105,102 @@ class ChlorIMAdapter(BasePlatformAdapter):
                 "parent": None,
                 "entries": [],
                 "error": str(exc)[:1000],
+            })
+
+    async def _handle_fs_tree(self, request_id: str, requested_path: Optional[str]) -> None:
+        try:
+            roots = self.allowed_roots or [self.cwd]
+            candidate = os.path.expanduser((requested_path or self.cwd).strip())
+            if not os.path.isdir(candidate):
+                raise ValueError(f'Directory "{requested_path}" does not exist on this device')
+            dir_real = os.path.realpath(candidate)
+            if not _is_within_roots(dir_real, roots):
+                raise ValueError(f'Path "{requested_path}" is outside CHLORIM_ALLOWED_ROOTS')
+            entries = []
+            for entry in os.scandir(dir_real):
+                if entry.name in SKIP_DIRS:
+                    continue
+                try:
+                    real = os.path.realpath(entry.path)
+                    if not _is_within_roots(real, roots):
+                        continue
+                    if os.path.isdir(real):
+                        entries.append({"name": entry.name, "path": real, "kind": "dir"})
+                    elif os.path.isfile(real):
+                        entries.append({"name": entry.name, "path": real, "kind": "file", "size": os.path.getsize(real)})
+                except OSError:
+                    continue
+                if len(entries) >= 300:
+                    break
+            entries.sort(key=lambda item: (0 if item["kind"] == "dir" else 1, item["name"].lower()))
+            up = os.path.dirname(dir_real)
+            parent = up if (up != dir_real and _is_within_roots(up, roots)) else None
+            await self._ws_send({
+                "type": "fs.tree.result", "request_id": request_id,
+                "path": dir_real, "parent": parent, "entries": entries,
+            })
+        except Exception as exc:
+            await self._ws_send({
+                "type": "fs.tree.result", "request_id": request_id,
+                "path": requested_path or "", "parent": None, "entries": [], "error": str(exc)[:1000],
+            })
+
+    async def _handle_fs_read(self, request_id: str, requested_path: str, max_bytes: int = 524288) -> None:
+        try:
+            roots = self.allowed_roots or [self.cwd]
+            candidate = os.path.expanduser(requested_path.strip())
+            file_real = os.path.realpath(candidate)
+            if not _is_within_roots(file_real, roots):
+                raise ValueError(f'Path "{requested_path}" is outside CHLORIM_ALLOWED_ROOTS')
+            if not os.path.isfile(file_real):
+                raise ValueError(f'File "{requested_path}" does not exist')
+            size = os.path.getsize(file_real)
+            limit = min(max_bytes, 524288)
+            with open(file_real, "rb") as fh:
+                raw = fh.read(limit)
+            binary = b"\x00" in raw[:8192]
+            content = "" if binary else raw.decode("utf-8", errors="replace")
+            await self._ws_send({
+                "type": "fs.read.result", "request_id": request_id,
+                "path": file_real, "size": size, "truncated": size > limit,
+                "binary": binary, "content": content,
+            })
+        except Exception as exc:
+            await self._ws_send({
+                "type": "fs.read.result", "request_id": request_id,
+                "path": requested_path, "size": 0, "truncated": False, "binary": False, "content": "",
+                "error": str(exc)[:1000],
+            })
+
+    async def _handle_git_exec(
+        self, request_id: str, cwd: str, op: str, file_path: Optional[str] = None, staged: bool = False,
+    ) -> None:
+        try:
+            roots = self.allowed_roots or [self.cwd]
+            dir_real = os.path.realpath(os.path.expanduser(cwd.strip()))
+            if not os.path.isdir(dir_real) or not _is_within_roots(dir_real, roots):
+                raise ValueError(f'Path "{cwd}" is outside CHLORIM_ALLOWED_ROOTS')
+            if file_path and ("\x00" in file_path or file_path.startswith("-") or ".." in file_path):
+                raise ValueError("Invalid git file path")
+            args = ["git", "status", "--porcelain=v2", "--branch", "-uall"] if op == "status" else (
+                ["git", "diff", "--no-color"]
+                + (["--cached"] if staged else [])
+                + (["--", file_path] if file_path else [])
+            )
+            proc = await asyncio.to_thread(
+                subprocess.run, args, cwd=dir_real, capture_output=True, text=True, timeout=10,
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"},
+            )
+            await self._ws_send({
+                "type": "git.exec.result", "request_id": request_id,
+                "ok": proc.returncode == 0,
+                "stdout": (proc.stdout or "")[:2000000],
+                "stderr": (proc.stderr or "")[:60000],
+            })
+        except Exception as exc:
+            await self._ws_send({
+                "type": "git.exec.result", "request_id": request_id,
+                "ok": False, "stdout": "", "stderr": "", "error": str(exc)[:1000],
             })
 
     async def _handle_run_input(self, event: Dict[str, Any]) -> None:

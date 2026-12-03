@@ -23,6 +23,7 @@ import { botTokenPattern, createIdentity } from './identity.js'
 import { createRateLimits } from './rate-limit.js'
 import { registerStatic } from './static.js'
 import { registerWebhooks } from './webhooks.js'
+import { registerWorkbench } from './workbench.js'
 
 export type App = Hono<{ Variables: { user: User; sessionId: string; recheckAuth?: () => void } }>
 export type ServerOptions = {
@@ -186,6 +187,7 @@ export function createApp(options: ServerOptions = {}): ChiorApp {
   registerAuth(app, services, optionalUser)
   const chatRoutes = registerChat(app, services)
   registerManagement(app, services, chatRoutes)
+  registerWorkbench(app, services)
   registerWebhooks(app, services)
   registerUploads(app, services.dataDir, uploadLimit, publicUploads)
   const defaultWebDir = import.meta.url.includes('/$bunfs/')

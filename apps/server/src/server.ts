@@ -13,6 +13,7 @@ import type { OpenDatabase } from './db.js'
 import { ApiFailure, fail, parse } from './errors.js'
 import type { BridgeConnection, ClientConnection } from './realtime.js'
 import { writeSocket } from './realtime.js'
+import { attachTerminal } from './terminal.js'
 
 function json(data: RawData, binary: boolean) {
   if (binary) fail(400, 'INVALID_FRAME', 'Expected a JSON text frame')
@@ -157,6 +158,12 @@ export function createChiorServer(options: ServerOptions = {}): ChiorServer {
               engine.drainQueued(user.id)
             } else if (connection.runtime && event.type === 'fs.list.result') {
               realtime.resolveBridgeFs(user.id, event)
+            } else if (connection.runtime && event.type === 'fs.tree.result') {
+              realtime.resolveBridgeTree(user.id, event)
+            } else if (connection.runtime && event.type === 'fs.read.result') {
+              realtime.resolveBridgeRead(user.id, event)
+            } else if (connection.runtime && event.type === 'git.exec.result') {
+              realtime.resolveBridgeGit(user.id, event)
             } else if (connection.runtime) {
               engine.bridgeEvent(connection, event)
             } else {
@@ -167,6 +174,37 @@ export function createChiorServer(options: ServerOptions = {}): ChiorServer {
             ws.close(1008, 'Invalid Bridge frame')
           }
         })
+      })
+      return
+    }
+    if (url.pathname === '/ws/terminal') {
+      const origin = request.headers.origin
+      const fwdHost = typeof request.headers['x-forwarded-host'] === 'string' ? request.headers['x-forwarded-host'] : undefined
+      const fwdProto = typeof request.headers['x-forwarded-proto'] === 'string' ? request.headers['x-forwarded-proto'].split(',')[0]?.trim() : undefined
+      if (!allowedOrigin(origin, url.origin, fwdHost, fwdProto) && !allowedOrigin(origin, url.origin.replace(/^http:/, 'https:'), fwdHost, fwdProto)) {
+        return reject(socket, '403 Forbidden')
+      }
+      const token = cookieToken(request)
+      const auth = identity(token) ?? identity(url.searchParams.get('token') ?? undefined)
+      if (!auth) return reject(socket, '401 Unauthorized')
+      if (auth.user.disabled || !auth.user.is_admin || !localRunner.enabled) return reject(socket, '403 Forbidden')
+      const channelId = url.searchParams.get('channel_id')
+      if (!channelId) return reject(socket, '400 Bad Request')
+      let cwd: string
+      try {
+        const channel = chat.access(channelId, auth.user.id)
+        const workDir = chat.effectiveWorkDir(channel)
+        if (!workDir) return reject(socket, '400 Bad Request')
+        cwd = localRunner.resolveDir(workDir)
+      } catch {
+        return reject(socket, '403 Forbidden')
+      }
+      const cols = Math.min(500, Math.max(20, Number(url.searchParams.get('cols')) || 100))
+      const rows = Math.min(200, Math.max(5, Number(url.searchParams.get('rows')) || 28))
+      wss.handleUpgrade(request, socket, head, ws => {
+        track(ws)
+        ws.on('message', () => touch(ws))
+        attachTerminal(ws, cwd, cols, rows)
       })
       return
     }

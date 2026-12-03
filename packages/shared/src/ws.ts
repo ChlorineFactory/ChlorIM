@@ -48,6 +48,12 @@ export const clientDownSchema = z.discriminatedUnion('type', [
 ]).refine(value => value.type !== 'message.delta' || validDelta(value))
 
 const externalSession = z.string().min(1).max(1024)
+const bridgeTreeEntry = z.object({
+  name: z.string().min(1).max(255),
+  path: z.string().min(1).max(4096),
+  kind: z.enum(['dir', 'file']),
+  size: z.number().int().nonnegative().optional(),
+})
 export const bridgeUpSchema = z.discriminatedUnion('type', [
   runtimeSchema.extend({ type: z.literal('bridge.hello') }),
   deltaSchema.extend({ type: z.literal('run.delta'), run_id: idSchema }),
@@ -59,6 +65,32 @@ export const bridgeUpSchema = z.discriminatedUnion('type', [
     path: z.string().max(4096),
     parent: z.string().max(4096).nullable(),
     entries: z.array(bridgeFsEntrySchema),
+    error: z.string().max(1000).optional(),
+  }),
+  z.object({
+    type: z.literal('fs.tree.result'),
+    request_id: idSchema,
+    path: z.string().max(4096),
+    parent: z.string().max(4096).nullable(),
+    entries: z.array(bridgeTreeEntry),
+    error: z.string().max(1000).optional(),
+  }),
+  z.object({
+    type: z.literal('fs.read.result'),
+    request_id: idSchema,
+    path: z.string().max(4096),
+    size: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+    binary: z.boolean(),
+    content: z.string().max(1_048_576),
+    error: z.string().max(1000).optional(),
+  }),
+  z.object({
+    type: z.literal('git.exec.result'),
+    request_id: idSchema,
+    ok: z.boolean(),
+    stdout: z.string().max(2_097_152),
+    stderr: z.string().max(65_536),
     error: z.string().max(1000).optional(),
   }),
   pong,
@@ -83,7 +115,30 @@ export const bridgeDownSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('run.abort'), run_id: idSchema }),
   z.object({ type: z.literal('fs.list'), request_id: idSchema, path: z.string().max(4096).optional() }),
+  z.object({ type: z.literal('fs.tree'), request_id: idSchema, path: z.string().max(4096).optional() }),
+  z.object({ type: z.literal('fs.read'), request_id: idSchema, path: z.string().min(1).max(4096), max_bytes: z.number().int().min(1).max(524_288).optional() }),
+  z.object({
+    type: z.literal('git.exec'),
+    request_id: idSchema,
+    cwd: z.string().min(1).max(4096),
+    op: z.enum(['status', 'diff']),
+    path: z.string().max(4096).optional(),
+    staged: z.boolean().optional(),
+  }),
   ping,
+])
+
+export const terminalUpSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('input'), data: z.string().max(65_536) }),
+  z.object({ type: z.literal('resize'), cols: z.number().int().min(20).max(500), rows: z.number().int().min(5).max(200) }),
+  ping,
+])
+export const terminalDownSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('ready'), cwd: z.string(), shell: z.string(), pty: z.boolean() }),
+  z.object({ type: z.literal('output'), data: z.string() }),
+  z.object({ type: z.literal('exit'), code: z.number().int().nullable(), signal: z.string().nullable() }),
+  z.object({ type: z.literal('error'), message: z.string() }),
+  pong,
 ])
 
 export type Delta = z.infer<typeof deltaSchema>
@@ -92,3 +147,5 @@ export type ClientDown = z.infer<typeof clientDownSchema>
 export type BridgeUp = z.infer<typeof bridgeUpSchema>
 export type BridgeDown = z.infer<typeof bridgeDownSchema>
 export type RunStart = z.infer<typeof runStartSchema>
+export type TerminalUp = z.infer<typeof terminalUpSchema>
+export type TerminalDown = z.infer<typeof terminalDownSchema>

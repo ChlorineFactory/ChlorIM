@@ -16,7 +16,7 @@ import {
 
 export const scopeKey = (channel: string, thread?: string | null) => thread ? `${channel}/${thread}` : channel
 
-export type RightPanelMode = 'members' | 'thread' | 'pins' | 'files' | 'bookmarks'
+export type RightPanelMode = 'members' | 'thread' | 'pins' | 'files' | 'bookmarks' | 'code' | 'git' | 'terminal'
 export type SettingsTab = 'profile' | 'security' | 'appearance' | 'bots' | 'providers' | 'members' | 'bridge'
 
 type Feed = {
@@ -649,11 +649,12 @@ export class Workspace {
     this.threadId = null
     this.pins = []
     this.files = []
-    if (this.rightMode === 'thread' || this.rightMode === 'pins' || this.rightMode === 'files') {
+    const target = this.channels.find(channel => channel.id === id)
+    if (this.rightMode === 'thread' || this.rightMode === 'pins' || this.rightMode === 'files'
+      || ((this.rightMode === 'code' || this.rightMode === 'git' || this.rightMode === 'terminal') && !target?.effective_work_dir)) {
       this.rightMode = 'members'
     }
     if (!id) { this.pruneMemory(); return }
-    const target = this.channels.find(channel => channel.id === id)
     const hadUnread = target?.unread_count ?? 0
     this.ensureFeed(id)
     this.pruneMemory()
@@ -790,6 +791,13 @@ export class Workspace {
 
   setReply(channelId: string, threadId: string | null, message: Message | null) {
     this.replyingTo[scopeKey(channelId, threadId)] = message
+  }
+
+  appendDraft(channelId: string, threadId: string | null, snippet: string) {
+    const key = scopeKey(channelId, threadId)
+    const current = this.drafts.get(key) ?? { text: '', attachments: [] }
+    const sep = current.text && !current.text.endsWith('\n') && !current.text.endsWith(' ') ? '\n' : ''
+    this.drafts.set(key, { ...current, text: `${current.text}${sep}${snippet}` })
   }
 
   async jumpToMessage(channelId: string, messageId: string, threadRootId?: string | null) {

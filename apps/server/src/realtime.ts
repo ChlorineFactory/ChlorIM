@@ -27,6 +27,24 @@ export function createRealtime(db: Database, localRunner?: LocalRunner) {
     reject: (error: Error) => void
     timer: NodeJS.Timeout
   }>()
+  const treePending = new Map<string, {
+    botId: string
+    resolve: (result: { path: string; parent: string | null; entries: Array<{ name: string; path: string; kind: 'dir' | 'file'; size?: number }> }) => void
+    reject: (error: Error) => void
+    timer: NodeJS.Timeout
+  }>()
+  const readPending = new Map<string, {
+    botId: string
+    resolve: (result: { path: string; size: number; truncated: boolean; binary: boolean; content: string }) => void
+    reject: (error: Error) => void
+    timer: NodeJS.Timeout
+  }>()
+  const gitPending = new Map<string, {
+    botId: string
+    resolve: (result: { ok: boolean; stdout: string; stderr: string }) => void
+    reject: (error: Error) => void
+    timer: NodeJS.Timeout
+  }>()
 
   function publish(event: ClientDown, channelId?: string, nonceOwner?: string) {
     const audience = channelId ? new Set(db.select({ id: channelMembers.user_id }).from(channelMembers)
@@ -108,11 +126,13 @@ export function createRealtime(db: Database, localRunner?: LocalRunner) {
   function detach(id: string, bridge: BridgeConnection) {
     if (bridges.get(id) !== bridge) return
     bridges.delete(id)
-    for (const [reqId, pending] of fsPending) {
-      if (pending.botId !== id) continue
-      clearTimeout(pending.timer)
-      fsPending.delete(reqId)
-      pending.reject(new ApiFailure(503, 'DEVICE_OFFLINE', 'Device disconnected'))
+    for (const pendingMap of [fsPending, treePending, readPending, gitPending]) {
+      for (const [reqId, pending] of pendingMap) {
+        if (pending.botId !== id) continue
+        clearTimeout(pending.timer)
+        pendingMap.delete(reqId)
+        pending.reject(new ApiFailure(503, 'DEVICE_OFFLINE', 'Device disconnected'))
+      }
     }
     db.update(bots).set({ runtime_meta_json: null }).where(eq(bots.user_id, id)).run()
     if (bridge.runtime) publish({ type: 'presence.update', user_id: id, online: false })
@@ -158,6 +178,93 @@ export function createRealtime(db: Database, localRunner?: LocalRunner) {
     else pending.resolve({ path: event.path, parent: event.parent, entries: event.entries })
   }
 
+  function listBridgeTree(botId: string, path?: string) {
+    const bridge = bridges.get(botId)
+    if (!bridge?.runtime || bridge.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new ApiFailure(503, 'DEVICE_OFFLINE', 'Selected device is currently offline'))
+    }
+    const request_id = randomUUID()
+    return new Promise<{ path: string; parent: string | null; entries: Array<{ name: string; path: string; kind: 'dir' | 'file'; size?: number }> }>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        treePending.delete(request_id)
+        reject(new ApiFailure(504, 'BRIDGE_TIMEOUT', 'Device did not respond in time'))
+      }, 10_000)
+      treePending.set(request_id, { botId, resolve, reject, timer })
+      if (!writeSocket(bridge.ws, { type: 'fs.tree', request_id, ...(path ? { path } : {}) })) {
+        clearTimeout(timer)
+        treePending.delete(request_id)
+        reject(new ApiFailure(503, 'DEVICE_OFFLINE', 'Device connection lost'))
+      }
+    })
+  }
+
+  function resolveBridgeTree(botId: string, event: Extract<BridgeUp, { type: 'fs.tree.result' }>) {
+    const pending = treePending.get(event.request_id)
+    if (!pending || pending.botId !== botId) return
+    clearTimeout(pending.timer)
+    treePending.delete(event.request_id)
+    if (event.error) pending.reject(new ApiFailure(400, 'INVALID_PATH', event.error))
+    else pending.resolve({ path: event.path, parent: event.parent, entries: event.entries })
+  }
+
+  function readBridgeFile(botId: string, path: string, maxBytes?: number) {
+    const bridge = bridges.get(botId)
+    if (!bridge?.runtime || bridge.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new ApiFailure(503, 'DEVICE_OFFLINE', 'Selected device is currently offline'))
+    }
+    const request_id = randomUUID()
+    return new Promise<{ path: string; size: number; truncated: boolean; binary: boolean; content: string }>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        readPending.delete(request_id)
+        reject(new ApiFailure(504, 'BRIDGE_TIMEOUT', 'Device did not respond in time'))
+      }, 10_000)
+      readPending.set(request_id, { botId, resolve, reject, timer })
+      if (!writeSocket(bridge.ws, { type: 'fs.read', request_id, path, ...(maxBytes ? { max_bytes: maxBytes } : {}) })) {
+        clearTimeout(timer)
+        readPending.delete(request_id)
+        reject(new ApiFailure(503, 'DEVICE_OFFLINE', 'Device connection lost'))
+      }
+    })
+  }
+
+  function resolveBridgeRead(botId: string, event: Extract<BridgeUp, { type: 'fs.read.result' }>) {
+    const pending = readPending.get(event.request_id)
+    if (!pending || pending.botId !== botId) return
+    clearTimeout(pending.timer)
+    readPending.delete(event.request_id)
+    if (event.error) pending.reject(new ApiFailure(400, 'INVALID_PATH', event.error))
+    else pending.resolve({ path: event.path, size: event.size, truncated: event.truncated, binary: event.binary, content: event.content })
+  }
+
+  function execBridgeGit(botId: string, cwd: string, op: 'status' | 'diff', path?: string, staged?: boolean) {
+    const bridge = bridges.get(botId)
+    if (!bridge?.runtime || bridge.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new ApiFailure(503, 'DEVICE_OFFLINE', 'Selected device is currently offline'))
+    }
+    const request_id = randomUUID()
+    return new Promise<{ ok: boolean; stdout: string; stderr: string }>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        gitPending.delete(request_id)
+        reject(new ApiFailure(504, 'BRIDGE_TIMEOUT', 'Device did not respond in time'))
+      }, 12_000)
+      gitPending.set(request_id, { botId, resolve, reject, timer })
+      if (!writeSocket(bridge.ws, { type: 'git.exec', request_id, cwd, op, ...(path ? { path } : {}), ...(staged !== undefined ? { staged } : {}) })) {
+        clearTimeout(timer)
+        gitPending.delete(request_id)
+        reject(new ApiFailure(503, 'DEVICE_OFFLINE', 'Device connection lost'))
+      }
+    })
+  }
+
+  function resolveBridgeGit(botId: string, event: Extract<BridgeUp, { type: 'git.exec.result' }>) {
+    const pending = gitPending.get(event.request_id)
+    if (!pending || pending.botId !== botId) return
+    clearTimeout(pending.timer)
+    gitPending.delete(event.request_id)
+    if (event.error) pending.reject(new ApiFailure(400, 'GIT_ERROR', event.error))
+    else pending.resolve({ ok: event.ok, stdout: event.stdout, stderr: event.stderr })
+  }
+
   function closeBridge(id: string, reason: string) {
     const bridge = bridges.get(id)
     if (!bridge) return
@@ -165,5 +272,9 @@ export function createRealtime(db: Database, localRunner?: LocalRunner) {
     bridge.ws.close(4001, reason)
   }
 
-  return { clients, bridges, closeBridge, publish, direct, clientIds, runtime, allRuntimes, online, members, memberUpdated, hello, detach, listBridgeFs, resolveBridgeFs }
+  return {
+    clients, bridges, closeBridge, publish, direct, clientIds, runtime, allRuntimes, online, members,
+    memberUpdated, hello, detach, listBridgeFs, resolveBridgeFs,
+    listBridgeTree, resolveBridgeTree, readBridgeFile, resolveBridgeRead, execBridgeGit, resolveBridgeGit,
+  }
 }

@@ -42,6 +42,63 @@ export const bridgeFsListSchema = z.object({
   parent: z.string().max(4096).nullable(),
   entries: z.array(bridgeFsEntrySchema),
 })
+export const codeTreeEntrySchema = z.object({
+  name: z.string().min(1).max(255),
+  path: z.string().min(1).max(4096),
+  rel_path: z.string().max(4096),
+  kind: z.enum(['dir', 'file']),
+  size: z.number().int().nonnegative().optional(),
+})
+export const codeTreeResponseSchema = z.object({
+  root: z.string().max(4096),
+  path: z.string().max(4096),
+  rel_path: z.string().max(4096),
+  parent_rel: z.string().max(4096).nullable(),
+  remote_bot_id: idSchema.nullable(),
+  entries: z.array(codeTreeEntrySchema),
+})
+export const codeFileResponseSchema = z.object({
+  root: z.string().max(4096),
+  path: z.string().max(4096),
+  rel_path: z.string().max(4096),
+  name: z.string().min(1).max(255),
+  size: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  binary: z.boolean(),
+  language: z.string().max(64),
+  content: z.string(),
+})
+export const gitFileStatusSchema = z.object({
+  path: z.string().min(1).max(4096),
+  orig_path: z.string().max(4096).optional(),
+  index_status: z.string().max(4),
+  worktree_status: z.string().max(4),
+  staged: z.boolean(),
+  unstaged: z.boolean(),
+  untracked: z.boolean(),
+})
+export const gitStatusResponseSchema = z.object({
+  is_repo: z.boolean(),
+  root: z.string().max(4096),
+  branch: z.string().max(256).nullable(),
+  upstream: z.string().max(256).nullable(),
+  ahead: z.number().int().nonnegative(),
+  behind: z.number().int().nonnegative(),
+  clean: z.boolean(),
+  files: z.array(gitFileStatusSchema),
+  branches: z.array(z.string().max(256)),
+})
+export const gitDiffResponseSchema = z.object({
+  path: z.string().max(4096).nullable(),
+  staged: z.boolean(),
+  diff: z.string(),
+  truncated: z.boolean(),
+})
+export const gitCommitResponseSchema = z.object({
+  ok: z.literal(true),
+  hash: z.string().max(64),
+  summary: z.string().max(500),
+})
 export const bridgeDeviceSchema = z.object({
   bot_id: idSchema,
   username: usernameSchema,
@@ -210,6 +267,13 @@ export type ContextEntry = z.infer<typeof contextEntrySchema>
 export type BridgeRuntime = z.infer<typeof runtimeSchema>
 export type BridgeFsEntry = z.infer<typeof bridgeFsEntrySchema>
 export type BridgeFsList = z.infer<typeof bridgeFsListSchema>
+export type CodeTreeEntry = z.infer<typeof codeTreeEntrySchema>
+export type CodeTreeResponse = z.infer<typeof codeTreeResponseSchema>
+export type CodeFileResponse = z.infer<typeof codeFileResponseSchema>
+export type GitFileStatus = z.infer<typeof gitFileStatusSchema>
+export type GitStatusResponse = z.infer<typeof gitStatusResponseSchema>
+export type GitDiffResponse = z.infer<typeof gitDiffResponseSchema>
+export type GitCommitResponse = z.infer<typeof gitCommitResponseSchema>
 export type BridgeDevice = z.infer<typeof bridgeDeviceSchema>
 export type DriverName = z.infer<typeof driverSchema>
 export type LocalDriverName = z.infer<typeof localDriverSchema>

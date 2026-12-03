@@ -845,15 +845,127 @@ dialog.search-dialog { width: min(600px, calc(100vw - 24px)); max-height: min(74
 
 .mobile-only, .mobile-panel-icon, .drawer-shade, .mobile-action-toggle { display: none; }
 
+/* Workbench Drawers (Code, Git Diff, Terminal) */
+.discord-shell.has-workbench { grid-template-columns: 268px minmax(0, 1fr) 480px; }
+.wb-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.wb-bar {
+  display: flex; align-items: center; gap: 6px; padding: 8px 10px;
+  border-bottom: 1px solid var(--stroke); background: var(--rail); flex-shrink: 0;
+}
+.wb-path { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 11.5px; color: var(--body); }
+.wb-meta {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 10px;
+  font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--stroke); background: var(--sidebar); flex-shrink: 0;
+}
+.wb-filter {
+  display: flex; align-items: center; gap: 6px; padding: 6px 10px;
+  border-bottom: 1px solid var(--stroke); color: var(--muted); flex-shrink: 0;
+}
+.wb-filter input {
+  flex: 1; min-width: 0; background: transparent; border: none; color: var(--text); font-size: 12.5px; outline: none;
+}
+.wb-tree-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.wb-tree-row {
+  display: flex; align-items: center; gap: 7px; padding: 5px 8px; border-radius: 6px;
+  background: transparent; border: none; color: var(--body); text-align: left; font-size: 12.5px;
+}
+.wb-tree-row:hover { background: var(--hover); color: var(--text); }
+.wb-tree-row span { flex: 1; min-width: 0; }
+.wb-dir-icon { color: var(--accent-text); flex-shrink: 0; }
+.wb-file-icon { color: var(--muted); flex-shrink: 0; }
+.wb-code-scroll { flex: 1; min-height: 0; overflow: auto; background: var(--field); }
+.wb-code-table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12px; line-height: 1.5; }
+.wb-code-table tr.selected { background: var(--active); }
+.wb-ln {
+  width: 1%; white-space: nowrap; text-align: right; vertical-align: top; user-select: none;
+  padding: 0 8px 0 6px; border-right: 1px solid var(--stroke); color: var(--dim);
+}
+.wb-ln button { background: transparent; border: none; color: inherit; padding: 0; font-size: 11px; }
+.wb-ln button:hover { color: var(--accent-text); }
+.wb-code-line { padding: 0 10px; white-space: pre; color: var(--body); }
+
+/* Git Diff Drawer */
+.wb-branch { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--accent-text); }
+.wb-branch select {
+  max-width: 190px; background: var(--surface); color: var(--text); border: 1px solid var(--stroke-strong);
+  border-radius: 5px; padding: 2px 6px; font-size: 12px;
+}
+.wb-inline-form { display: flex; gap: 6px; padding: 7px 10px; border-bottom: 1px solid var(--stroke); background: var(--sidebar); }
+.wb-inline-form input {
+  flex: 1; min-width: 0; background: var(--field); color: var(--text); border: 1px solid var(--stroke-strong);
+  border-radius: 5px; padding: 4px 8px; font-size: 12px;
+}
+.wb-error { margin: 6px 10px; }
+.wb-git-files { max-height: 36%; overflow-y: auto; border-bottom: 1px solid var(--stroke); padding: 6px; flex-shrink: 0; }
+.wb-git-sec-head {
+  display: flex; align-items: center; justify-content: space-between; padding: 4px 6px;
+  font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em;
+}
+.wb-git-row { display: flex; align-items: center; gap: 2px; border-radius: 5px; padding-right: 2px; }
+.wb-git-row:hover { background: var(--hover); }
+.wb-git-row.active { background: var(--active); }
+.wb-git-pick {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 4px 6px;
+  background: transparent; border: none; color: var(--body); text-align: left; font-size: 12px; font-family: var(--mono);
+}
+.wb-git-badge {
+  width: 16px; height: 16px; flex-shrink: 0; display: inline-grid; place-items: center; border-radius: 4px;
+  font-size: 10px; font-weight: 700; background: rgba(245, 158, 11, 0.18); color: var(--amber);
+}
+.wb-git-badge.staged { background: rgba(34, 197, 94, 0.18); color: var(--green-text); }
+.wb-git-badge.untracked { background: rgba(45, 212, 160, 0.16); color: var(--accent-text); }
+.wb-diff-box { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--field); }
+.wb-diff-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 10px;
+  border-bottom: 1px solid var(--stroke); background: var(--sidebar); font-family: var(--mono); font-size: 11.5px; color: var(--muted);
+}
+.wb-diff-pre { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 8px 0; font-size: 11.5px; line-height: 1.48; }
+.wb-diff-line { display: inline-block; min-width: 100%; padding: 0 10px; box-sizing: border-box; color: var(--body); }
+.wb-diff-line.add { background: rgba(34, 197, 94, 0.14); color: var(--green-text); }
+.wb-diff-line.del { background: rgba(220, 38, 38, 0.16); color: var(--red-text); }
+.wb-diff-line.hunk { background: rgba(45, 212, 160, 0.1); color: var(--accent-text); }
+.wb-diff-line.meta { color: var(--muted); }
+.wb-commit-box {
+  display: flex; flex-direction: column; gap: 6px; padding: 8px 10px;
+  border-top: 1px solid var(--stroke); background: var(--rail); flex-shrink: 0;
+}
+.wb-commit-box textarea {
+  width: 100%; box-sizing: border-box; background: var(--field); color: var(--text);
+  border: 1px solid var(--stroke-strong); border-radius: 6px; padding: 6px 8px; font-size: 12px;
+}
+.wb-commit-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+
+/* Terminal Drawer */
+.wb-term-status { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--body); }
+.wb-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--away); flex-shrink: 0; }
+.wb-dot.ok { background: var(--online); }
+.wb-dot.err { background: var(--red); }
+.wb-term-view {
+  flex: 1; min-height: 0; overflow: auto; padding: 10px 12px;
+  background: var(--server-rail); color: #d8ebe4; font-family: var(--mono); font-size: 12px; line-height: 1.45;
+  outline: none;
+}
+.wb-term-view pre { margin: 0; white-space: pre-wrap; word-break: break-all; font: inherit; }
+.wb-term-input {
+  display: flex; align-items: center; gap: 6px; padding: 7px 10px;
+  border-top: 1px solid var(--stroke); background: var(--rail); flex-shrink: 0;
+}
+.wb-term-prompt { font-family: var(--mono); color: var(--accent-text); font-weight: 700; }
+.wb-term-input input {
+  flex: 1; min-width: 0; background: var(--field); color: var(--text); border: 1px solid var(--stroke-strong);
+  border-radius: 6px; padding: 5px 8px; font-family: var(--mono); font-size: 12px;
+}
+
 @media (max-width: 1180px) and (min-width: 901px) {
   .discord-shell { grid-template-columns: 244px minmax(0, 1fr) 224px; }
   .discord-shell.has-thread { grid-template-columns: 244px minmax(0, 1fr) 310px; }
+  .discord-shell.has-workbench { grid-template-columns: 244px minmax(0, 1fr) 380px; }
   .discord-shell.right-hidden { grid-template-columns: 244px minmax(0, 1fr); }
 }
 @media (max-width: 900px) {
-  .discord-shell, .discord-shell.has-thread, .discord-shell.right-hidden { grid-template-columns: 244px minmax(0, 1fr); }
+  .discord-shell, .discord-shell.has-thread, .discord-shell.has-workbench, .discord-shell.right-hidden { grid-template-columns: 244px minmax(0, 1fr); }
   .right-panel, .right-panel.desktop-visible { display: none; }
-  .right-panel.mobile-visible { display: flex; position: fixed; top: 0; right: 0; bottom: 0; z-index: 12; width: min(380px, calc(100% - 35px)); box-shadow: var(--shadow); }
+  .right-panel.mobile-visible { display: flex; position: fixed; top: 0; right: 0; bottom: 0; z-index: 12; width: min(460px, calc(100% - 28px)); box-shadow: var(--shadow); }
   .drawer-shade.right-shade { display: block; position: fixed; inset: 0; z-index: 11; background: rgba(0, 0, 0, 0.55); }
   .desktop-panel-icon { display: none; }
   .mobile-panel-icon { display: block; }

@@ -5,6 +5,9 @@
   import { markdownSummary } from '$lib/markdown'
   import type { Workspace } from '$lib/stores/workspace.svelte'
   import Avatar from './Avatar.svelte'
+  import CodeDrawer from './CodeDrawer.svelte'
+  import GitDiffDrawer from './GitDiffDrawer.svelte'
+  import TerminalDrawer from './TerminalDrawer.svelte'
 
   let { workspace, channel, canManage, preview }: {
     workspace: Workspace
@@ -21,6 +24,13 @@
   }))
 </script>
 
+{#if workspace.rightMode === 'code'}
+  <CodeDrawer {workspace} {channel} />
+{:else if workspace.rightMode === 'git'}
+  <GitDiffDrawer {workspace} {channel} />
+{:else if workspace.rightMode === 'terminal'}
+  <TerminalDrawer {workspace} {channel} />
+{:else}
 <div class="drawer-scroll">
   {#if workspace.rightMode === 'pins'}
     {#if workspace.pinsLoading}
@@ -107,3 +117,4 @@
     {/if}
   {/if}
 </div>
+{/if}

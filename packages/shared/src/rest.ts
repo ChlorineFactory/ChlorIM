@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import {
   attachmentSchema, avatarUrlSchema, boardStatusSchema, bookmarkSchema, botModeSchema, botSchema,
-  bridgeDeviceSchema, bridgeFsListSchema, channelFileSchema, channelSchema, displayNameSchema, driverSchema, idSchema, inviteSchema,
+  bridgeDeviceSchema, bridgeFsListSchema, channelFileSchema, channelSchema, codeFileResponseSchema, codeTreeResponseSchema,
+  displayNameSchema, driverSchema, gitCommitResponseSchema, gitDiffResponseSchema, gitStatusResponseSchema,
+  idSchema, inviteSchema,
   localAgentStatusSchema, memberSchema, messageSchema, permissionModeSchema, presenceStatusSchema, providerSchema, providerTypeSchema,
   reactionSummarySchema, searchHitSchema, sessionInfoSchema, timestampSchema, triggerPolicySchema,
   usernameSchema, userSchema, webhookSchema, workDirSchema, workspaceSchema,
@@ -175,7 +177,28 @@ export const fsActionResultSchema = z.object({
   path: z.string(),
   name: z.string(),
 })
-export { bridgeFsListSchema, localAgentStatusSchema }
+export const gitStageSchema = z.object({
+  paths: z.array(z.string().trim().min(1).max(4096)).max(200).optional(),
+  all: z.boolean().optional(),
+  unstage: z.boolean().optional(),
+})
+export const gitCommitSchema = z.object({
+  message: z.string().trim().min(1).max(4000),
+  stage_all: z.boolean().optional().default(false),
+})
+export const gitCheckoutSchema = z.object({
+  branch: z.string().trim().min(1).max(200)
+    .refine(v => !v.startsWith('-') && !/[\s~^:?*[\]\\@{}\0]/.test(v) && !v.includes('..'), 'Invalid git branch name'),
+  create: z.boolean().optional().default(false),
+})
+export const gitDiscardSchema = z.object({
+  path: z.string().trim().min(1).max(4096),
+})
+export {
+  bridgeFsListSchema, localAgentStatusSchema,
+  codeTreeResponseSchema, codeFileResponseSchema,
+  gitStatusResponseSchema, gitDiffResponseSchema, gitCommitResponseSchema,
+}
 
 export const apiErrorSchema = z.object({
   error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }),

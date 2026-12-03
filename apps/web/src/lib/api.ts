@@ -1,11 +1,14 @@
 import {
   apiErrorSchema, attachmentSchema, bookmarkListSchema, bookmarkSchema, bridgeDeviceListSchema,
-  bridgeFsListSchema, channelFileListSchema, clearedSessionsResponseSchema, fsActionResultSchema, localAgentStatusSchema, messagePageSchema,
+  bridgeFsListSchema, channelFileListSchema, clearedSessionsResponseSchema, codeFileResponseSchema, codeTreeResponseSchema,
+  fsActionResultSchema, gitCommitResponseSchema, gitDiffResponseSchema, gitStatusResponseSchema,
+  localAgentStatusSchema, messagePageSchema,
   messageSchema, okResponseSchema, pinListSchema, reactionToggleResponseSchema, searchHitListSchema,
   sessionListSchema, sessionResponseSchema, slashCommandResponseSchema, webhookCreatedSchema, webhookListSchema,
 } from '@chiorim/shared'
 import type {
-  Attachment, Bookmark, BridgeDevice, BridgeFsList, ChannelFile, CreatedWebhook, LocalAgentStatus, Message,
+  Attachment, Bookmark, BridgeDevice, BridgeFsList, ChannelFile, CodeFileResponse, CodeTreeResponse,
+  CreatedWebhook, GitCommitResponse, GitDiffResponse, GitStatusResponse, LocalAgentStatus, Message,
   ReactionSummary, SearchHit, SendMessageRequest, SessionInfo, SessionResponse, SlashCommandResponse, Webhook,
 } from '@chiorim/shared'
 import { ZodError } from 'zod'
@@ -172,6 +175,30 @@ export const listBridgeFs = (botId: string, path?: string): Promise<BridgeFsList
   const query = path ? `?path=${encodeURIComponent(path)}` : ''
   return api(`/bridges/${botId}/fs${query}`, bridgeFsListSchema)
 }
+
+export const getCodeTree = (channelId: string, path?: string): Promise<CodeTreeResponse> => {
+  const query = path ? `?path=${encodeURIComponent(path)}` : ''
+  return api(`/channels/${channelId}/code/tree${query}`, codeTreeResponseSchema)
+}
+export const getCodeFile = (channelId: string, path: string): Promise<CodeFileResponse> =>
+  api(`/channels/${channelId}/code/file?path=${encodeURIComponent(path)}`, codeFileResponseSchema)
+export const getGitStatus = (channelId: string): Promise<GitStatusResponse> =>
+  api(`/channels/${channelId}/git/status`, gitStatusResponseSchema)
+export const getGitDiff = (channelId: string, path?: string | null, staged = false): Promise<GitDiffResponse> => {
+  const query = new URLSearchParams()
+  if (path) query.set('path', path)
+  if (staged) query.set('staged', '1')
+  const suffix = query.size ? `?${query}` : ''
+  return api(`/channels/${channelId}/git/diff${suffix}`, gitDiffResponseSchema)
+}
+export const stageGitFiles = (channelId: string, payload: { paths?: string[]; all?: boolean; unstage?: boolean }) =>
+  api(`/channels/${channelId}/git/stage`, okResponseSchema, 'POST', payload)
+export const commitGit = (channelId: string, message: string, stage_all = false): Promise<GitCommitResponse> =>
+  api(`/channels/${channelId}/git/commit`, gitCommitResponseSchema, 'POST', { message, stage_all })
+export const checkoutGitBranch = (channelId: string, branch: string, create = false) =>
+  api(`/channels/${channelId}/git/checkout`, okResponseSchema, 'POST', { branch, create })
+export const discardGitFile = (channelId: string, path: string) =>
+  api(`/channels/${channelId}/git/discard`, okResponseSchema, 'POST', { path })
 
 export async function copyText(text: string) {
   if (navigator.clipboard) {

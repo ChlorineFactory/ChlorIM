@@ -1,6 +1,6 @@
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
-import { appendFileSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { WebSocket } from 'ws'
@@ -158,6 +158,95 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
     }
   }
 
+  function handleFsTree(ws: WebSocket, request_id: string, requestedPath?: string) {
+    try {
+      const roots = effectiveRoots()
+      const dirReal = resolveRunCwd(requestedPath)
+      const rawEntries = readdirSync(dirReal, { withFileTypes: true })
+      const entries: Array<{ name: string; path: string; kind: 'dir' | 'file'; size?: number }> = []
+      for (const item of rawEntries) {
+        if (SKIP_DIRS.has(item.name)) continue
+        const full = join(dirReal, item.name)
+        try {
+          const real = realpathSync(full)
+          if (!isWithinRoots(real, roots)) continue
+          const info = statSync(real)
+          if (info.isDirectory()) entries.push({ name: item.name, path: real, kind: 'dir' })
+          else if (info.isFile()) entries.push({ name: item.name, path: real, kind: 'file', size: info.size })
+        } catch { /* Skip unreadable */ }
+        if (entries.length >= 300) break
+      }
+      entries.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1))
+      const up = dirname(dirReal)
+      const parent = up !== dirReal && isWithinRoots(up, roots) ? up : null
+      send(ws, { type: 'fs.tree.result', request_id, path: dirReal, parent, entries })
+    } catch (error) {
+      send(ws, {
+        type: 'fs.tree.result', request_id, path: requestedPath ?? '', parent: null, entries: [],
+        error: error instanceof Error ? error.message : 'Failed to list tree',
+      })
+    }
+  }
+
+  function handleFsRead(ws: WebSocket, request_id: string, requestedPath: string, maxBytes = 512 * 1024) {
+    try {
+      const roots = effectiveRoots()
+      const candidate = expandHome(requestedPath)
+      const fileReal = realpathSync(candidate)
+      if (!isWithinRoots(fileReal, roots)) throw new Error('File is outside allowed_roots')
+      const info = statSync(fileReal)
+      if (!info.isFile()) throw new Error('Path is not a file')
+      const limit = Math.min(info.size, Math.min(maxBytes, 512 * 1024))
+      const buf = Buffer.allocUnsafe(limit)
+      const fd = openSync(fileReal, 'r')
+      let read = 0
+      try {
+        while (read < limit) {
+          const n = readSync(fd, buf, read, limit - read, read)
+          if (n === 0) break
+          read += n
+        }
+      } finally { closeSync(fd) }
+      const slice = buf.subarray(0, read)
+      const binary = slice.subarray(0, Math.min(slice.length, 8192)).includes(0)
+      send(ws, {
+        type: 'fs.read.result', request_id, path: fileReal, size: info.size,
+        truncated: info.size > limit, binary, content: binary ? '' : slice.toString('utf8'),
+      })
+    } catch (error) {
+      send(ws, {
+        type: 'fs.read.result', request_id, path: requestedPath, size: 0, truncated: false, binary: false, content: '',
+        error: error instanceof Error ? error.message : 'Failed to read file',
+      })
+    }
+  }
+
+  function handleGitExec(ws: WebSocket, request_id: string, cwd: string, op: 'status' | 'diff', filePath?: string, staged?: boolean) {
+    let dirReal: string
+    try { dirReal = resolveRunCwd(cwd) }
+    catch (error) {
+      send(ws, { type: 'git.exec.result', request_id, ok: false, stdout: '', stderr: '', error: error instanceof Error ? error.message : 'Invalid cwd' })
+      return
+    }
+    if (filePath && (filePath.includes('\0') || filePath.startsWith('-') || filePath.includes('..'))) {
+      send(ws, { type: 'git.exec.result', request_id, ok: false, stdout: '', stderr: '', error: 'Invalid git file path' })
+      return
+    }
+    const args = op === 'status'
+      ? ['status', '--porcelain=v2', '--branch', '-uall']
+      : ['diff', '--no-color', ...(staged ? ['--cached'] : []), ...(filePath ? ['--', filePath] : [])]
+    execFile('git', args, {
+      cwd: dirReal, timeout: 10_000, maxBuffer: 2 * 1024 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+    }, (error, stdout, stderr) => {
+      send(ws, {
+        type: 'git.exec.result', request_id, ok: !error,
+        stdout: (stdout ?? '').slice(0, 2_000_000),
+        stderr: (stderr ?? '').slice(0, 60_000),
+      })
+    })
+  }
+
   function execute(ws: WebSocket, request: RunStart) {
     if (tasks.has(request.run_id)) return
     if (!config.allowed_users.includes('*') && !config.allowed_users.includes(request.sender.username)) {
@@ -224,7 +313,7 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
             driver: config.driver,
             cwd: config.cwd,
             allowed_roots: effectiveRoots(),
-            version: '0.3.0',
+            version: '0.5.0',
           })
           connected = true
           lastError = undefined
@@ -239,6 +328,12 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
           execute(ws, event)
         } else if (connected && event.type === 'fs.list') {
           handleFsList(ws, event.request_id, event.path)
+        } else if (connected && event.type === 'fs.tree') {
+          handleFsTree(ws, event.request_id, event.path)
+        } else if (connected && event.type === 'fs.read') {
+          handleFsRead(ws, event.request_id, event.path, event.max_bytes)
+        } else if (connected && event.type === 'git.exec') {
+          handleGitExec(ws, event.request_id, event.cwd, event.op, event.path, event.staged)
         }
       } catch {
         log(`${config.name} received an invalid server frame`)
