@@ -304,7 +304,85 @@ export const botSchema = botSummarySchema.extend({
   provider_id: idSchema.nullable(), system_prompt: z.string(), temperature: z.number(),
   context_limit: z.number().int(), local_cwd: workDirSchema.nullable().optional().default(null),
   permission_mode: permissionModeSchema.optional().default('default'),
+  daily_budget_usd: z.number().nonnegative().nullable().optional().default(null),
   created_at: timestampSchema, online: z.boolean(),
+})
+export const pushSubscriptionInfoSchema = z.object({
+  id: idSchema,
+  endpoint: z.string(),
+  user_agent: z.string(),
+  created_at: timestampSchema,
+})
+export const usageLogSchema = z.object({
+  id: idSchema,
+  bot_id: idSchema,
+  bot_username: z.string(),
+  channel_id: idSchema,
+  message_id: idSchema.nullable(),
+  model: z.string().nullable(),
+  input_tokens: z.number().int().nonnegative(),
+  output_tokens: z.number().int().nonnegative(),
+  duration_ms: z.number().int().nonnegative(),
+  estimated_cost_usd: z.number().nonnegative(),
+  created_at: timestampSchema,
+})
+export const usageSummarySchema = z.object({
+  days: z.number().int().positive(),
+  totals: z.object({
+    runs: z.number().int().nonnegative(),
+    input_tokens: z.number().int().nonnegative(),
+    output_tokens: z.number().int().nonnegative(),
+    estimated_cost_usd: z.number().nonnegative(),
+    today_cost_usd: z.number().nonnegative(),
+  }),
+  by_bot: z.array(z.object({
+    bot_id: idSchema,
+    username: z.string(),
+    display_name: z.string(),
+    runs: z.number().int().nonnegative(),
+    input_tokens: z.number().int().nonnegative(),
+    output_tokens: z.number().int().nonnegative(),
+    estimated_cost_usd: z.number().nonnegative(),
+    today_cost_usd: z.number().nonnegative(),
+    daily_budget_usd: z.number().nonnegative().nullable(),
+  })),
+  recent: z.array(usageLogSchema),
+})
+export const policyActionSchema = z.enum(['allow', 'ask', 'deny'])
+export const policyRuleSchema = z.object({
+  id: idSchema,
+  workspace_id: idSchema.nullable(),
+  channel_id: idSchema.nullable(),
+  pattern: z.string().min(1).max(300),
+  action: policyActionSchema,
+  description: z.string(),
+  created_by: idSchema,
+  created_at: timestampSchema,
+})
+export const skillScopeSchema = z.enum(['global', 'workspace'])
+export const skillSchema = z.object({
+  id: idSchema,
+  slug: z.string().min(1).max(64),
+  name: displayNameSchema,
+  description: z.string(),
+  prompt_body: z.string(),
+  scope: skillScopeSchema,
+  workspace_id: idSchema.nullable(),
+  created_by: idSchema,
+  created_at: timestampSchema,
+})
+export const imPlatformSchema = z.enum(['telegram', 'feishu', 'discord'])
+export const imBridgeSchema = z.object({
+  id: idSchema,
+  platform: imPlatformSchema,
+  name: displayNameSchema,
+  channel_id: idSchema,
+  channel_name: z.string(),
+  enabled: z.boolean(),
+  config_summary: z.string(),
+  callback_path: z.string().nullable(),
+  created_by: idSchema,
+  created_at: timestampSchema,
 })
 export const localAgentDriverStatusSchema = z.object({
   available: z.boolean(),
@@ -390,3 +468,12 @@ export type AutomationRun = z.infer<typeof automationRunSchema>
 export type OpsLogEntry = z.infer<typeof opsLogEntrySchema>
 export type OpsOverview = z.infer<typeof opsOverviewSchema>
 export type SystemVersion = z.infer<typeof systemVersionSchema>
+export type PushSubscriptionInfo = z.infer<typeof pushSubscriptionInfoSchema>
+export type UsageLog = z.infer<typeof usageLogSchema>
+export type UsageSummary = z.infer<typeof usageSummarySchema>
+export type PolicyAction = z.infer<typeof policyActionSchema>
+export type PolicyRule = z.infer<typeof policyRuleSchema>
+export type SkillScope = z.infer<typeof skillScopeSchema>
+export type Skill = z.infer<typeof skillSchema>
+export type ImPlatform = z.infer<typeof imPlatformSchema>
+export type ImBridge = z.infer<typeof imBridgeSchema>

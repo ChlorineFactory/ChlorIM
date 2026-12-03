@@ -3,15 +3,17 @@ import {
   bookmarkListSchema, bookmarkSchema, bridgeDeviceListSchema,
   bridgeFsListSchema, channelFileListSchema, clearedSessionsResponseSchema, codeFileResponseSchema, codeTreeResponseSchema,
   fsActionResultSchema, gitCommitResponseSchema, gitDiffResponseSchema, gitStatusResponseSchema,
-  localAgentStatusSchema, memoryListSchema, memorySchema, messagePageSchema,
-  messageSchema, okResponseSchema, opsLogListSchema, opsOverviewSchema, pinListSchema, reactionToggleResponseSchema, searchHitListSchema,
-  sessionListSchema, sessionResponseSchema, slashCommandResponseSchema, systemVersionSchema, webhookCreatedSchema, webhookListSchema,
+  imBridgeListSchema, imBridgeSchema, localAgentStatusSchema, memoryListSchema, memorySchema, messagePageSchema,
+  messageSchema, okResponseSchema, opsLogListSchema, opsOverviewSchema, pinListSchema, policyRuleListSchema, policyRuleSchema,
+  pushSubscriptionInfoSchema, pushSubscriptionListSchema, pushVapidKeySchema, reactionToggleResponseSchema, searchHitListSchema,
+  sessionListSchema, sessionResponseSchema, skillListSchema, skillSchema, slashCommandResponseSchema, systemVersionSchema,
+  transcribeResponseSchema, usageSummarySchema, webhookCreatedSchema, webhookListSchema,
 } from '@chiorim/shared'
 import type {
   Attachment, Automation, AutomationRun, Bookmark, BridgeDevice, BridgeFsList, ChannelFile, CodeFileResponse, CodeTreeResponse,
-  CreatedWebhook, GitCommitResponse, GitDiffResponse, GitStatusResponse, LocalAgentStatus, Memory, Message,
-  OpsLogEntry, OpsOverview, ReactionSummary, SearchHit, SendMessageRequest, SessionInfo, SessionResponse,
-  SlashCommandResponse, SystemVersion, Webhook,
+  CreatedWebhook, GitCommitResponse, GitDiffResponse, GitStatusResponse, ImBridge, ImPlatform, LocalAgentStatus, Memory, Message,
+  OpsLogEntry, OpsOverview, PolicyAction, PolicyRule, PushSubscriptionInfo, ReactionSummary, SearchHit, SendMessageRequest,
+  SessionInfo, SessionResponse, Skill, SkillScope, SlashCommandResponse, SystemVersion, UsageSummary, Webhook,
 } from '@chiorim/shared'
 import { ZodError } from 'zod'
 import type { ZodType, ZodTypeDef } from 'zod'
@@ -256,6 +258,57 @@ export async function downloadSystemBackup() {
   a.download = match?.[1] ?? 'chiorim-backup.tar.gz'
   a.click()
   URL.revokeObjectURL(url)
+}
+
+export const getPushVapidKey = () => api('/push/vapid-key', pushVapidKeySchema)
+export const listPushSubscriptions = (): Promise<PushSubscriptionInfo[]> => api('/push/subscriptions', pushSubscriptionListSchema)
+export const subscribePush = (payload: { endpoint: string; keys: { p256dh: string; auth: string } }): Promise<PushSubscriptionInfo> =>
+  api('/push/subscribe', pushSubscriptionInfoSchema, 'POST', payload)
+export const deletePushSubscription = (id: string) => remove(`/push/subscriptions/${id}`)
+
+export const getUsageSummary = (days = 7): Promise<UsageSummary> => api(`/usage/summary?days=${days}`, usageSummarySchema)
+
+export const listPolicyRules = (params?: { workspace_id?: string; channel_id?: string }): Promise<PolicyRule[]> => {
+  const q = new URLSearchParams()
+  if (params?.workspace_id) q.set('workspace_id', params.workspace_id)
+  if (params?.channel_id) q.set('channel_id', params.channel_id)
+  const suffix = q.toString() ? `?${q}` : ''
+  return api(`/policies${suffix}`, policyRuleListSchema)
+}
+export const createPolicyRule = (payload: {
+  workspace_id?: string | null; channel_id?: string | null; pattern: string; action: PolicyAction; description?: string
+}): Promise<PolicyRule> => api('/policies', policyRuleSchema, 'POST', payload)
+export const deletePolicyRule = (id: string) => remove(`/policies/${id}`)
+
+export const listSkills = (workspaceId?: string): Promise<Skill[]> =>
+  api(`/skills${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ''}`, skillListSchema)
+export const createSkill = (payload: {
+  slug: string; name: string; description?: string; prompt_body: string; scope?: SkillScope; workspace_id?: string | null
+}): Promise<Skill> => api('/skills', skillSchema, 'POST', payload)
+export const updateSkill = (id: string, payload: Record<string, unknown>): Promise<Skill> =>
+  api(`/skills/${id}`, skillSchema, 'PATCH', payload)
+export const deleteSkill = (id: string) => remove(`/skills/${id}`)
+
+export const listImBridges = (): Promise<ImBridge[]> => api('/im-bridges', imBridgeListSchema)
+export const createImBridge = (payload: {
+  platform: ImPlatform; name: string; channel_id: string; enabled?: boolean
+  config: { bot_token?: string; chat_id?: string; webhook_url?: string; verify_token?: string }
+}): Promise<ImBridge> => api('/im-bridges', imBridgeSchema, 'POST', payload)
+export const updateImBridge = (id: string, payload: Record<string, unknown>): Promise<ImBridge> =>
+  api(`/im-bridges/${id}`, imBridgeSchema, 'PATCH', payload)
+export const deleteImBridge = (id: string) => remove(`/im-bridges/${id}`)
+export const testImBridge = (id: string) => api(`/im-bridges/${id}/test`, okResponseSchema, 'POST')
+
+export async function transcribeAudio(blob: Blob, filename = 'voice.webm'): Promise<string> {
+  const form = new FormData()
+  form.append('file', blob, filename)
+  const resp = await fetch('/api/audio/transcribe', { method: 'POST', credentials: 'same-origin', body: form })
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => null) as { error?: { message?: string } } | null
+    throw new ApiFailure(resp.status, err?.error?.message ?? `语音转写失败（${resp.status}）`)
+  }
+  const parsed = transcribeResponseSchema.parse(await resp.json())
+  return parsed.text
 }
 
 export async function copyText(text: string) {

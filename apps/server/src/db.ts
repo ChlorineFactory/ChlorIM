@@ -45,6 +45,7 @@ export const bots = sqliteTable('bots', {
   driver_hint: text().$type<DriverName>(), runtime_meta_json: text({ mode: 'json' }).$type<BridgeRuntime>(),
   local_cwd: text(),
   permission_mode: text({ enum: ['readonly', 'default', 'auto'] }).$type<PermissionMode>().notNull().default('default'),
+  daily_budget_usd: real(),
   created_at: integer().notNull(),
 })
 export const workspaces = sqliteTable('workspaces', {
@@ -177,6 +178,58 @@ export const automationRuns = sqliteTable('automation_runs', {
   started_at: integer().notNull(),
   finished_at: integer(),
 }, t => [index('automation_runs_auto').on(t.automation_id, t.started_at)])
+export const pushSubscriptions = sqliteTable('push_subscriptions', {
+  id: text().primaryKey(),
+  user_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  endpoint: text().notNull().unique(),
+  p256dh: text().notNull(),
+  auth: text().notNull(),
+  user_agent: text().notNull().default(''),
+  created_at: integer().notNull(),
+})
+export const usageLogs = sqliteTable('usage_logs', {
+  id: text().primaryKey(),
+  bot_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  channel_id: text().notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  message_id: text().references(() => messages.id, { onDelete: 'set null' }),
+  model: text(),
+  input_tokens: integer().notNull().default(0),
+  output_tokens: integer().notNull().default(0),
+  duration_ms: integer().notNull().default(0),
+  estimated_cost_usd: real().notNull().default(0),
+  created_at: integer().notNull(),
+}, t => [index('usage_logs_time').on(t.created_at, t.bot_id)])
+export const policyRules = sqliteTable('policy_rules', {
+  id: text().primaryKey(),
+  workspace_id: text().references(() => workspaces.id, { onDelete: 'cascade' }),
+  channel_id: text().references(() => channels.id, { onDelete: 'cascade' }),
+  pattern: text().notNull(),
+  action: text({ enum: ['allow', 'ask', 'deny'] }).notNull(),
+  description: text().notNull().default(''),
+  created_by: text().notNull().references(() => users.id),
+  created_at: integer().notNull(),
+})
+export const skills = sqliteTable('skills', {
+  id: text().primaryKey(),
+  slug: text().notNull().unique(),
+  name: text().notNull(),
+  description: text().notNull().default(''),
+  prompt_body: text().notNull(),
+  scope: text({ enum: ['global', 'workspace'] }).notNull().default('global'),
+  workspace_id: text().references(() => workspaces.id, { onDelete: 'cascade' }),
+  created_by: text().notNull().references(() => users.id),
+  created_at: integer().notNull(),
+})
+export const imBridges = sqliteTable('im_bridges', {
+  id: text().primaryKey(),
+  platform: text({ enum: ['telegram', 'feishu', 'discord'] }).notNull(),
+  name: text().notNull(),
+  channel_id: text().notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  config_enc: text().notNull(),
+  enabled: integer({ mode: 'boolean' }).notNull().default(true),
+  created_by: text().notNull().references(() => users.id),
+  created_at: integer().notNull(),
+})
 
 const migrations = [`
 CREATE TABLE users (
@@ -379,6 +432,61 @@ CREATE TABLE automation_runs (
 );
 CREATE INDEX automation_runs_auto ON automation_runs(automation_id, started_at);
 ALTER TABLE messages ADD COLUMN assignee_bot_id TEXT REFERENCES users(id) ON DELETE SET NULL;
+`, `
+CREATE TABLE push_subscriptions (
+  id TEXT PRIMARY KEY NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT UNIQUE NOT NULL,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE usage_logs (
+  id TEXT PRIMARY KEY NOT NULL,
+  bot_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+  model TEXT,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  estimated_cost_usd REAL NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX usage_logs_time ON usage_logs(created_at, bot_id);
+CREATE TABLE policy_rules (
+  id TEXT PRIMARY KEY NOT NULL,
+  workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
+  channel_id TEXT REFERENCES channels(id) ON DELETE CASCADE,
+  pattern TEXT NOT NULL,
+  action TEXT NOT NULL CHECK(action IN ('allow', 'ask', 'deny')),
+  description TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE skills (
+  id TEXT PRIMARY KEY NOT NULL,
+  slug TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  prompt_body TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'global' CHECK(scope IN ('global', 'workspace')),
+  workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE im_bridges (
+  id TEXT PRIMARY KEY NOT NULL,
+  platform TEXT NOT NULL CHECK(platform IN ('telegram', 'feishu', 'discord')),
+  name TEXT NOT NULL,
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  config_enc TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL
+);
+ALTER TABLE bots ADD COLUMN daily_budget_usd REAL;
 `]
 
 export type Database = BetterSQLite3Database
@@ -466,3 +574,8 @@ export type WebhookRow = typeof webhooks.$inferSelect
 export type WorkspaceMemoryRow = typeof workspaceMemories.$inferSelect
 export type AutomationRow = typeof automations.$inferSelect
 export type AutomationRunRow = typeof automationRuns.$inferSelect
+export type PushSubscriptionRow = typeof pushSubscriptions.$inferSelect
+export type UsageLogRow = typeof usageLogs.$inferSelect
+export type PolicyRuleRow = typeof policyRules.$inferSelect
+export type SkillRow = typeof skills.$inferSelect
+export type ImBridgeRow = typeof imBridges.$inferSelect

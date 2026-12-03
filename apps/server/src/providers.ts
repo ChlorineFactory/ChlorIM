@@ -12,9 +12,14 @@ type WireEvent = {
   type?: string
   choices?: { delta?: WireDelta }[]
   delta?: WireDelta & { type?: string }
+  message?: { usage?: { input_tokens?: number; output_tokens?: number } }
+  usage?: { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number }
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number }
   candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] }; finishReason?: string }[]
   promptFeedback?: { blockReason?: string }
 }
+
+export type ProviderUsage = { input_tokens: number; output_tokens: number }
 
 function headersFor(provider: ProviderRow, key: string): Record<string, string> {
   if (provider.type === 'anthropic') return { 'x-api-key': key, 'anthropic-version': '2023-06-01' }
@@ -24,7 +29,7 @@ function headersFor(provider: ProviderRow, key: string): Record<string, string> 
 
 export async function* runProvider(
   provider: ProviderRow, key: string, bot: BotRow, context: ContextEntry[], scope: string, signal: AbortSignal,
-  channelContext = '', images: VisionImage[] = [],
+  channelContext = '', images: VisionImage[] = [], onUsage?: (usage: ProviderUsage) => void,
 ): AsyncGenerator<Delta> {
   if (!bot.model) throw new Error('No model configured')
   const headers = { ...headersFor(provider, key), 'Content-Type': 'application/json' }
@@ -77,12 +82,27 @@ export async function* runProvider(
   })
   let received = false
   let completed = false
+  const usage: ProviderUsage = { input_tokens: 0, output_tokens: 0 }
   for await (const data of readSse(response)) {
     if (data === '[DONE]') { completed = true; break }
     const event = JSON.parse(data) as WireEvent
     if (event.error || event.type === 'error' || event.promptFeedback?.blockReason) throw new Error('Upstream reported an error')
     if (event.type === 'message_stop') completed = true
     received = true
+    if (event.usage) {
+      if (typeof event.usage.prompt_tokens === 'number') usage.input_tokens = event.usage.prompt_tokens
+      if (typeof event.usage.completion_tokens === 'number') usage.output_tokens = event.usage.completion_tokens
+      if (typeof event.usage.input_tokens === 'number') usage.input_tokens = event.usage.input_tokens
+      if (typeof event.usage.output_tokens === 'number') usage.output_tokens = event.usage.output_tokens
+    }
+    if (event.message?.usage) {
+      if (typeof event.message.usage.input_tokens === 'number') usage.input_tokens = event.message.usage.input_tokens
+      if (typeof event.message.usage.output_tokens === 'number') usage.output_tokens = event.message.usage.output_tokens
+    }
+    if (event.usageMetadata) {
+      if (typeof event.usageMetadata.promptTokenCount === 'number') usage.input_tokens = event.usageMetadata.promptTokenCount
+      if (typeof event.usageMetadata.candidatesTokenCount === 'number') usage.output_tokens = event.usageMetadata.candidatesTokenCount
+    }
     const choice = event.choices?.[0]?.delta
     const thinking = choice?.reasoning_content || choice?.reasoning || event.delta?.thinking
     const text = choice?.content || event.delta?.text
@@ -92,6 +112,7 @@ export async function* runProvider(
       if (part.text) yield { part: part.thought ? 'thinking' : 'text', delta: part.text }
     }
   }
+  if ((usage.input_tokens > 0 || usage.output_tokens > 0) && onUsage) onUsage(usage)
   if (!received && !completed) throw new Error('Upstream returned an empty stream')
   if (provider.type === 'anthropic' && !completed) throw new Error('Upstream closed the stream early')
 }

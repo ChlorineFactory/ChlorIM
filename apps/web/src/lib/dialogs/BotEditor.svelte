@@ -56,6 +56,7 @@
   }))
   let localCwd = $state(untrack(() => initial?.local_cwd ?? ''))
   let permissionMode = $state<PermissionMode>(untrack(() => initial?.permission_mode ?? 'default'))
+  let dailyBudget = $state<string>(untrack(() => initial?.daily_budget_usd != null ? String(initial.daily_budget_usd) : ''))
   let roomIds = $state<string[]>(untrack(() => rooms.filter(room => room.type === 'public').map(room => room.id)))
   let localStatus = $state<LocalAgentStatus | null>(null)
   let error = $state('')
@@ -118,7 +119,11 @@
     busy = true
     error = ''
     try {
-      const profile = { display_name: name, avatar_url: avatar.trim() || null, bio, trigger_policy: trigger }
+      const parsedBudget = dailyBudget.trim() === '' ? null : Number(dailyBudget)
+      const profile = {
+        display_name: name, avatar_url: avatar.trim() || null, bio, trigger_policy: trigger,
+        daily_budget_usd: parsedBudget !== null && Number.isFinite(parsedBudget) ? parsedBudget : null,
+      }
       const settings = uiMode === 'provider'
         ? { provider_id: provider, model, system_prompt: prompt, temperature, context_limit: context }
         : uiMode === 'local'
@@ -165,13 +170,18 @@
 
   <label>简介<textarea bind:value={bio} rows="2" maxlength={2000} placeholder="介绍这个 Bot 擅长做什么"></textarea></label>
 
-  <label>触发策略
-    <select bind:value={trigger}>
-      <option value="mention">仅 @提及（推荐，防刷屏）</option>
-      <option value="always">频道内每条消息都响应</option>
-      <option value="dm_only">仅私聊响应</option>
-    </select>
-  </label>
+  <div class="form-row two">
+    <label>触发策略
+      <select bind:value={trigger}>
+        <option value="mention">仅 @提及（推荐，防刷屏）</option>
+        <option value="always">频道内每条消息都响应</option>
+        <option value="dm_only">仅私聊响应</option>
+      </select>
+    </label>
+    <label>每日费用熔断上限（USD，可选）
+      <input type="number" bind:value={dailyBudget} min="0" max="10000" step="0.5" placeholder="留空表示不限额" />
+    </label>
+  </div>
 
   {#if uiMode === 'provider'}
     <div class="form-row two">

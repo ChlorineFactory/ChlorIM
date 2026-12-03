@@ -15,12 +15,18 @@ import { openDatabase } from './db.js'
 import type { OpenDatabase } from './db.js'
 import { createEngine } from './engine.js'
 import { ApiFailure, fail } from './errors.js'
+import { createGovernance, registerGovernance } from './governance.js'
+import type { GovernanceService } from './governance.js'
+import { createImBridgeService, registerImBridges } from './im-bridge.js'
+import type { ImBridgeService } from './im-bridge.js'
 import { createLocalRunner } from './local-runner.js'
 import type { LocalAgentOptions, LocalRunner } from './local-runner.js'
 import { registerManagement } from './management.js'
 import { registerMemories } from './memory.js'
 import { createOpsLog, registerOps } from './ops.js'
 import type { OpsLog } from './ops.js'
+import { createPushService, registerPush } from './push.js'
+import type { PushService } from './push.js'
 import { createRealtime } from './realtime.js'
 import { createSecretBox, loadSecret } from './security.js'
 import { registerUploads } from './uploads.js'
@@ -52,6 +58,9 @@ export type Services = OpenDatabase & {
   localRunner: LocalRunner
   opsLog: OpsLog
   automation: AutomationService
+  governance: GovernanceService
+  push: PushService
+  imBridge: ImBridgeService
   secret: ReturnType<typeof createSecretBox>
   dataDir: string
   secureCookies: boolean
@@ -71,10 +80,18 @@ function createServices(options: ServerOptions): Services {
   const localRunner = createLocalRunner(options.localAgent)
   const opsLog = createOpsLog()
   const realtime = createRealtime(db, localRunner)
+  const governance = createGovernance(db)
+  const push = createPushService(db, dataDir, realtime, opsLog)
   const chat = createChat(db, realtime.publish, realtime.direct)
-  const engine = createEngine(db, chat, realtime, secret, dataDir, localRunner, opsLog)
+  const engine = createEngine(db, chat, realtime, secret, dataDir, localRunner, opsLog, governance, push)
   const automation = createAutomationService({ db, chat, engine, opsLog })
-  return { db, sqlite, realtime, chat, engine, localRunner, opsLog, automation, secret, dataDir, limits: createRateLimits(options.rateLimit ?? true), secureCookies: options.secureCookies ?? false, bridgePublicUrl: options.bridgePublicUrl }
+  const imBridge = createImBridgeService({ db, chat, engine, secret, opsLog })
+  engine.setExternalNotifier(msg => imBridge.onMessage(msg))
+  return {
+    db, sqlite, realtime, chat, engine, localRunner, opsLog, automation, governance, push, imBridge,
+    secret, dataDir, limits: createRateLimits(options.rateLimit ?? true), secureCookies: options.secureCookies ?? false,
+    bridgePublicUrl: options.bridgePublicUrl,
+  }
 }
 
 export function createApp(options: ServerOptions = {}): ChiorApp {
@@ -148,7 +165,10 @@ export function createApp(options: ServerOptions = {}): ChiorApp {
     const url = new URL(c.req.url)
     const method = c.req.method
     const path = url.pathname
-    const incomingWebhook = method === 'POST' && /^\/api\/webhooks\/in\/[^/]+$/.test(path)
+    const incomingWebhook = method === 'POST' && (
+      /^\/api\/webhooks\/in\/[^/]+$/.test(path)
+      || /^\/api\/im-bridges\/[^/]+\/inbound$/.test(path)
+    )
     if (method !== 'GET' && method !== 'HEAD' && !incomingWebhook && !allowedOrigin(
       c.req.header('Origin'), url.origin, c.req.header('X-Forwarded-Host'), c.req.header('X-Forwarded-Proto')?.split(',')[0]?.trim(),
     )) {
@@ -186,7 +206,7 @@ export function createApp(options: ServerOptions = {}): ChiorApp {
   })
   if (!publicUploads) app.use('/uploads/*', requireSession)
   app.use('/api/*', (c, next) => bodyLimit({
-    maxSize: c.req.path === '/api/uploads' ? uploadLimit + 65_536 : 1024 * 1024,
+    maxSize: (c.req.path === '/api/uploads' || c.req.path === '/api/audio/transcribe') ? Math.max(uploadLimit, 12 * 1024 * 1024) + 65_536 : 1024 * 1024,
     onError: () => fail(413, 'REQUEST_TOO_LARGE', 'Request body exceeds the limit'),
   })(c, next))
 
@@ -200,6 +220,9 @@ export function createApp(options: ServerOptions = {}): ChiorApp {
   registerMemories(app, services)
   registerWorkbench(app, services)
   registerOps(app, services)
+  registerGovernance(app, services)
+  registerPush(app, services)
+  registerImBridges(app, services)
   services.automation.registerRoutes(app)
   registerWebhooks(app, services)
   registerUploads(app, services.dataDir, uploadLimit, publicUploads)

@@ -3,10 +3,11 @@ import {
   attachmentSchema, automationRunSchema, automationSchema, avatarUrlSchema, boardStatusSchema, bookmarkSchema, botModeSchema, botSchema,
   bridgeDeviceSchema, bridgeFsListSchema, channelFileSchema, channelSchema, codeFileResponseSchema, codeTreeResponseSchema,
   displayNameSchema, driverSchema, gitCommitResponseSchema, gitDiffResponseSchema, gitStatusResponseSchema,
-  idSchema, inviteSchema,
+  idSchema, imBridgeSchema, imPlatformSchema, inviteSchema,
   localAgentStatusSchema, memberSchema, memorySchema, messageSchema, opsLogEntrySchema, opsOverviewSchema,
-  permissionModeSchema, presenceStatusSchema, providerSchema, providerTypeSchema,
-  reactionSummarySchema, searchHitSchema, sessionInfoSchema, systemVersionSchema, timestampSchema, triggerPolicySchema,
+  permissionModeSchema, policyActionSchema, policyRuleSchema, presenceStatusSchema, providerSchema, providerTypeSchema,
+  pushSubscriptionInfoSchema, reactionSummarySchema, searchHitSchema, sessionInfoSchema, skillSchema, skillScopeSchema,
+  systemVersionSchema, timestampSchema, triggerPolicySchema, usageSummarySchema,
   usernameSchema, userSchema, webhookSchema, workDirSchema, workspaceSchema,
 } from './domain.js'
 
@@ -140,6 +141,7 @@ const botSettings = {
   driver_hint: driverSchema.nullable().optional(),
   local_cwd: workDirSchema.optional(),
   permission_mode: permissionModeSchema.optional(),
+  daily_budget_usd: z.number().nonnegative().max(10_000).nullable().optional(),
   disabled: z.boolean().optional(),
 }
 export const botCreateSchema = profilePatchSchema.pick({ display_name: true, bio: true, avatar_url: true }).extend({
@@ -236,11 +238,62 @@ export const automationPatchSchema = automationCreateSchema.omit({ kind: true })
 export const automationListSchema = z.array(automationSchema)
 export const automationRunListSchema = z.array(automationRunSchema)
 export const opsLogListSchema = z.array(opsLogEntrySchema)
+export const pushVapidKeySchema = z.object({ public_key: z.string(), enabled: z.boolean() })
+export const pushSubscribeSchema = z.object({
+  endpoint: z.string().url().max(2048),
+  keys: z.object({ p256dh: z.string().min(10).max(512), auth: z.string().min(10).max(512) }),
+})
+export const pushSubscriptionListSchema = z.array(pushSubscriptionInfoSchema)
+export const policyRuleCreateSchema = z.object({
+  workspace_id: idSchema.nullable().optional(),
+  channel_id: idSchema.nullable().optional(),
+  pattern: z.string().trim().min(1).max(300),
+  action: policyActionSchema,
+  description: z.string().trim().max(400).default(''),
+})
+export const policyRuleListSchema = z.array(policyRuleSchema)
+export const skillSlugSchema = z.string().trim().toLowerCase().min(1).max(64)
+  .regex(/^[a-z0-9][a-z0-9_-]*$/, 'Slug must be lowercase letters, numbers, hyphens, or underscores')
+export const skillCreateSchema = z.object({
+  slug: skillSlugSchema,
+  name: displayNameSchema,
+  description: z.string().trim().max(400).default(''),
+  prompt_body: z.string().trim().min(1).max(16_000),
+  scope: skillScopeSchema.default('global'),
+  workspace_id: idSchema.nullable().optional(),
+})
+export const skillPatchSchema = skillCreateSchema.partial()
+export const skillListSchema = z.array(skillSchema)
+export const imBridgeCreateSchema = z.object({
+  platform: imPlatformSchema,
+  name: displayNameSchema,
+  channel_id: idSchema,
+  enabled: z.boolean().default(true),
+  config: z.object({
+    bot_token: z.string().trim().max(512).optional(),
+    chat_id: z.string().trim().max(128).optional(),
+    webhook_url: z.string().trim().url().max(2048).optional(),
+    verify_token: z.string().trim().max(256).optional(),
+  }),
+})
+export const imBridgePatchSchema = z.object({
+  name: displayNameSchema.optional(),
+  enabled: z.boolean().optional(),
+  config: z.object({
+    bot_token: z.string().trim().max(512).optional(),
+    chat_id: z.string().trim().max(128).optional(),
+    webhook_url: z.string().trim().url().max(2048).optional(),
+    verify_token: z.string().trim().max(256).optional(),
+  }).optional(),
+})
+export const imBridgeListSchema = z.array(imBridgeSchema)
+export const transcribeResponseSchema = z.object({ text: z.string() })
 export {
   bridgeFsListSchema, localAgentStatusSchema,
   codeTreeResponseSchema, codeFileResponseSchema,
   gitStatusResponseSchema, gitDiffResponseSchema, gitCommitResponseSchema,
   memorySchema, automationSchema, automationRunSchema, opsOverviewSchema, systemVersionSchema,
+  usageSummarySchema, policyRuleSchema, skillSchema, imBridgeSchema,
 }
 
 export const apiErrorSchema = z.object({

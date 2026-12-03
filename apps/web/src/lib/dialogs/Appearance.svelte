@@ -1,10 +1,67 @@
 <script lang="ts">
-  import { Bell, Moon, Sun, Volume2 } from 'lucide-svelte'
+  import { onMount } from 'svelte'
+  import { Bell, BellRing, Moon, Smartphone, Sun, Trash2, Volume2 } from 'lucide-svelte'
+  import type { PushSubscriptionInfo } from '@chiorim/shared'
+  import { deletePushSubscription, errorText, getPushVapidKey, listPushSubscriptions, subscribePush } from '$lib/api'
+  import { formatStamp } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
   let { workspace }: { workspace: Workspace } = $props()
   const supported = typeof Notification !== 'undefined'
+  const pushSupported = typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window
   let permission = $state<NotificationPermission>(supported ? Notification.permission : 'denied')
+  let pushSubs = $state<PushSubscriptionInfo[]>([])
+  let pushBusy = $state(false)
+  let pushError = $state('')
+
+  function urlBase64ToUint8Array(base64String: string) {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/')
+    const raw = atob(base64)
+    return Uint8Array.from([...raw].map(c => c.charCodeAt(0)))
+  }
+
+  async function loadPushSubs() {
+    try { pushSubs = await listPushSubscriptions() } catch { /* ignore */ }
+  }
+
+  onMount(() => { void loadPushSubs() })
+
+  async function enableWebPush() {
+    if (!pushSupported) return
+    pushBusy = true
+    pushError = ''
+    try {
+      if (supported && Notification.permission !== 'granted') {
+        permission = await Notification.requestPermission()
+        if (permission !== 'granted') throw new Error('浏览器未授予通知权限')
+      }
+      const { public_key } = await getPushVapidKey()
+      const reg = await navigator.serviceWorker.register('/sw.js')
+      await navigator.serviceWorker.ready
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(public_key),
+      })
+      const json = sub.toJSON()
+      if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) throw new Error('浏览器未返回完整推送凭据')
+      await subscribePush({ endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } })
+      await loadPushSubs()
+      workspace.toast('当前设备已开启 PWA 后台离线推送', 'success')
+    } catch (failure) {
+      pushError = errorText(failure)
+    } finally { pushBusy = false }
+  }
+
+  async function removePushSub(id: string) {
+    pushBusy = true
+    pushError = ''
+    try {
+      await deletePushSubscription(id)
+      pushSubs = pushSubs.filter(s => s.id !== id)
+    } catch (failure) { pushError = errorText(failure) }
+    finally { pushBusy = false }
+  }
 
   async function toggleDesktop(checked: boolean) {
     if (!supported) return
@@ -74,5 +131,37 @@
         <input type="checkbox" checked={workspace.soundNotify} onchange={(e) => toggleSound(e.currentTarget.checked)} />
       </label>
     </div>
+  </section>
+
+  <section class="settings-card">
+    <div class="settings-card-head row-between">
+      <div>
+        <h3>PWA 后台离线推送（Web Push）</h3>
+        <p class="muted">关闭页面或锁屏后，收到 @提及、长任务完成或审批卡片时直达手机/桌面通知。</p>
+      </div>
+      <button type="button" class="button primary compact" disabled={!pushSupported || pushBusy} onclick={() => void enableWebPush()}>
+        <BellRing size={13} /> {pushBusy ? '订阅中…' : '订阅本设备'}
+      </button>
+    </div>
+    {#if !pushSupported}<p class="muted">当前浏览器不支持 Service Worker Web Push（需 HTTPS 或 localhost）。</p>{/if}
+    {#if pushError}<p class="form-error" role="alert">{pushError}</p>{/if}
+    {#if pushSubs.length}
+      <div class="manage-list">
+        {#each pushSubs as sub (sub.id)}
+          <div class="manage-card row-between">
+            <span class="row-between" style="gap: 8px;">
+              <Smartphone size={14} />
+              <span>
+                <strong>{sub.user_agent.slice(0, 48) || '已订阅设备'}</strong>
+                <small class="muted" style="display: block;">{formatStamp(sub.created_at)}</small>
+              </span>
+            </span>
+            <button type="button" class="icon-button danger-on-hover" disabled={pushBusy} onclick={() => void removePushSub(sub.id)} title="移除推送设备">
+              <Trash2 size={14} />
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
   </section>
 </div>

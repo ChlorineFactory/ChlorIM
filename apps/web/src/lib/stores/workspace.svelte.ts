@@ -6,10 +6,10 @@ import {
 } from '@chiorim/shared'
 import type {
   Attachment, BoardStatus, Bookmark, BridgeRuntime, Channel, ChannelFile, ClientDown, ClientUp,
-  Member, Message, RegisterRequest, SendMessageRequest, User, Workspace as FolderWorkspace,
+  Member, Message, RegisterRequest, SendMessageRequest, Skill, User, Workspace as FolderWorkspace,
 } from '@chiorim/shared'
 import {
-  addPin, api, ApiFailure, errorText, forkMessage, getSession, listBookmarks, listChannelFiles, listPins,
+  addPin, api, ApiFailure, errorText, forkMessage, getSession, listBookmarks, listChannelFiles, listPins, listSkills,
   messages, regenerateMessage, removeBookmark, removePin, runSlashCommand, saveBookmark,
   sendMessage, toggleReaction,
 } from '$lib/api'
@@ -17,7 +17,7 @@ import {
 export const scopeKey = (channel: string, thread?: string | null) => thread ? `${channel}/${thread}` : channel
 
 export type RightPanelMode = 'members' | 'thread' | 'pins' | 'files' | 'bookmarks' | 'code' | 'git' | 'terminal' | 'memory' | 'artifacts'
-export type SettingsTab = 'profile' | 'security' | 'appearance' | 'bots' | 'providers' | 'members' | 'bridge' | 'automations' | 'ops'
+export type SettingsTab = 'profile' | 'security' | 'appearance' | 'bots' | 'providers' | 'members' | 'bridge' | 'automations' | 'ops' | 'skills' | 'governance' | 'im_bridges'
 
 type Feed = {
   rows: Message[]
@@ -87,6 +87,7 @@ export class Workspace {
   bookmarksLoading = $state(false)
   bookmarkIds = $derived(new Set(this.bookmarks.map(item => item.message.id)))
   activeArtifactId = $state<string | null>(null)
+  skills = $state<Skill[]>([])
 
   // Global overlays
   settingsTab = $state<SettingsTab | null>(null)
@@ -228,8 +229,28 @@ export class Workspace {
     this.phase = 'workspace'
     this.initialized = true
     this.connect()
-    void this.syncLists().catch(error => this.report(error))
+    void this.syncLists().then(() => {
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search)
+        const ch = params.get('channel')
+        const msg = params.get('message')
+        const targetCh = ch ? this.channels.find(c => c.id === ch) : undefined
+        if (targetCh) {
+          if (msg) void this.jumpToMessage(targetCh.id, msg)
+          else this.setChannel(targetCh)
+          window.history.replaceState({}, '', window.location.pathname)
+        }
+      }
+    }).catch(error => this.report(error))
     void this.refreshBookmarks()
+    void this.refreshSkills()
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      void navigator.serviceWorker.register('/sw.js').catch(() => {})
+    }
+  }
+
+  async refreshSkills() {
+    try { this.skills = await listSkills() } catch { /* optional */ }
   }
 
   async logout() {

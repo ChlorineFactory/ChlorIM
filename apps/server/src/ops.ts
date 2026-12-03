@@ -10,7 +10,7 @@ import { adminOnly } from './auth.js'
 import { bots, queuedRuns, users } from './db.js'
 import { ApiFailure } from './errors.js'
 
-export const CURRENT_VERSION = '0.7.0'
+export const CURRENT_VERSION = '0.8.0'
 const MAX_LOGS = 500
 const RELEASE_REPO = 'ChlorineFactory/ChlorIM'
 

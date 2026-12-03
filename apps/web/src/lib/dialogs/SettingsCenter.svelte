@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
-    Activity, Bot, Clock, KeyRound, LogOut, Palette, Server, Shield, Terminal, UserRound, X,
+    Activity, Bot, Clock, Coins, KeyRound, LogOut, Palette, Server, Share2, Shield, Sparkles, Terminal, UserRound, X,
   } from 'lucide-svelte'
   import type { SettingsTab, Workspace } from '$lib/stores/workspace.svelte'
   import Profile from './Profile.svelte'
@@ -13,6 +13,9 @@
   import BridgeGuide from './BridgeGuide.svelte'
   import Automations from './Automations.svelte'
   import OpsMonitor from './OpsMonitor.svelte'
+  import Skills from './Skills.svelte'
+  import Governance from './Governance.svelte'
+  import ImBridges from './ImBridges.svelte'
 
   let { workspace, close }: { workspace: Workspace; close: () => void } = $props()
   let dialog: HTMLDialogElement
@@ -74,7 +77,16 @@
         <button type="button" class:active={active === 'automations'} onclick={() => pick('automations')}>
           <Clock size={15} /> 自动化与定时任务
         </button>
+        <button type="button" class:active={active === 'skills'} onclick={() => pick('skills')}>
+          <Sparkles size={15} /> Skill 模板库
+        </button>
+        <button type="button" class:active={active === 'governance'} onclick={() => pick('governance')}>
+          <Coins size={15} /> 用量与权限策略
+        </button>
         {#if isAdmin}
+          <button type="button" class:active={active === 'im_bridges'} onclick={() => pick('im_bridges')}>
+            <Share2 size={15} /> 外部 IM 桥接
+          </button>
           <button type="button" class:active={active === 'ops'} onclick={() => pick('ops')}>
             <Activity size={15} /> 运维监控与备份
           </button>
@@ -103,6 +115,9 @@
             : active === 'bots' ? 'Bots & Agents'
             : active === 'providers' ? '模型 Providers'
             : active === 'automations' ? '自动化与定时任务'
+            : active === 'skills' ? 'Skill 与提示词模板库'
+            : active === 'governance' ? 'Token 账单与权限策略'
+            : active === 'im_bridges' ? '外部 IM 双向桥接'
             : active === 'ops' ? '运维监控与备份'
             : active === 'members' ? '成员与邀请码'
             : 'Bridge & MCP 接入指南'}
@@ -123,6 +138,12 @@
           <Providers {workspace} admin={isAdmin} />
         {:else if active === 'automations'}
           <Automations {workspace} />
+        {:else if active === 'skills'}
+          <Skills {workspace} />
+        {:else if active === 'governance'}
+          <Governance {workspace} />
+        {:else if active === 'im_bridges' && isAdmin}
+          <ImBridges {workspace} />
         {:else if active === 'ops' && isAdmin}
           <OpsMonitor {workspace} />
         {:else if active === 'members' && isAdmin}

@@ -1,15 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import { and, asc, eq, inArray } from 'drizzle-orm'
-import type { BridgeUp, Delta, MessageBlock, PromptBlock, RunStart, ToolCall, User } from '@chiorim/shared'
+import type { BridgeUp, Delta, Message, MessageBlock, PromptBlock, RunStart, ToolCall, User } from '@chiorim/shared'
 import { MAX_BOT_HOPS, publicUser } from './chat.js'
 import type { createChat } from './chat.js'
 import { bots, botSessions, channels, messages, providers, queuedRuns, users } from './db.js'
 import type { BotRow, ChannelRow, Database, MessageRow } from './db.js'
 import { fail } from './errors.js'
+import { estimateTokens } from './governance.js'
+import type { GovernanceService } from './governance.js'
 import type { LocalRunner } from './local-runner.js'
 import { buildMemoryContext } from './memory.js'
 import type { OpsLog } from './ops.js'
 import { providerError, runProvider } from './providers.js'
+import type { PushService } from './push.js'
 import { writeSocket } from './realtime.js'
 import type { BridgeConnection, createRealtime } from './realtime.js'
 import type { createSecretBox } from './security.js'
@@ -43,10 +46,24 @@ type Run = {
   size: number
   history: MessageRow[]
   hops: number
+  model: string | null
+  promptChars: number
+  inputTokens: number
+  outputTokens: number
 }
 
-export function createEngine(db: Database, chat: ReturnType<typeof createChat>, realtime: ReturnType<typeof createRealtime>,
-  secret: ReturnType<typeof createSecretBox>, dataDir: string, localRunner?: LocalRunner, opsLog?: OpsLog) {
+export function createEngine(
+  db: Database,
+  chat: ReturnType<typeof createChat>,
+  realtime: ReturnType<typeof createRealtime>,
+  secret: ReturnType<typeof createSecretBox>,
+  dataDir: string,
+  localRunner?: LocalRunner,
+  opsLog?: OpsLog,
+  governance?: GovernanceService,
+  push?: PushService,
+) {
+  let externalNotifier: ((message: Message) => void) | undefined
   const active = new Map<string, Run>()
   const byRunId = new Map<string, Run>()
   const queues = new Map<string, Run[]>()
@@ -90,11 +107,38 @@ export function createEngine(db: Database, chat: ReturnType<typeof createChat>, 
     if (queue) queue.splice(queue.indexOf(run), 1)
     if (queue && !queue.length) queues.delete(key)
     if (row) {
-      realtime.publish({ type: 'message.updated', message: chat.dto(row) }, row.channel_id)
+      const dto = chat.dto(row)
+      realtime.publish({ type: 'message.updated', message: dto }, row.channel_id)
+      const durationMs = Math.max(0, Date.now() - run.startedAt)
+      if (governance && (status === 'done' || run.content.length > 0 || run.outputTokens > 0)) {
+        const inTok = run.inputTokens || estimateTokens('x'.repeat(run.promptChars))
+        const outTok = run.outputTokens || estimateTokens(run.content)
+        governance.recordUsage({
+          botId: run.botId,
+          channelId: run.channelId,
+          messageId: row.id,
+          model: run.model,
+          inputTokens: inTok,
+          outputTokens: outTok,
+          durationMs,
+        })
+      }
       if (status === 'error') {
         opsLog?.log('error', 'run', `Bot run failed: ${error || 'unknown error'}`, { bot_id: run.botId, channel_id: run.channelId, message_id: row.id })
       }
       if (status === 'done') {
+        externalNotifier?.(dto)
+        if (push) {
+          const humans = chat.memberIds(run.channelId).filter(uid => uid !== run.botId)
+          if (humans.length && (durationMs >= 2000 || dto.content.includes('@'))) {
+            push.notifyUsers(humans, {
+              title: `${dto.author.display_name} 已完成回复`,
+              body: dto.content.slice(0, 140) || '任务已完成',
+              url: `/?channel=${encodeURIComponent(run.channelId)}&message=${encodeURIComponent(row.id)}`,
+              tag: `chlorim-msg-${row.id}`,
+            })
+          }
+        }
         // Auto-complete board card when its assigned Bot finishes executing inside the card's Thread.
         if (run.request.thread_root_id) {
           const rootCard = db.select().from(messages).where(eq(messages.id, run.request.thread_root_id)).get()
@@ -132,6 +176,15 @@ export function createEngine(db: Database, chat: ReturnType<typeof createChat>, 
       else run.blocks.push({ type: 'thinking', text: delta ?? '' })
     }
     if (tool && (part === 'tool_start' || part === 'tool_end')) {
+      if (part === 'tool_start' && governance) {
+        const inspectText = `${tool.name} ${typeof tool.input === 'string' ? tool.input : JSON.stringify(tool.input ?? '')}`
+        const decision = governance.evaluatePolicy(run.workspaceId, run.channelId, inspectText)
+        if (decision.action === 'deny') {
+          opsLog?.log('warn', 'run', `Policy denied tool "${tool.name}" via rule "${decision.rule?.pattern}"`, { bot_id: run.botId, channel_id: run.channelId })
+          finish(run, 'error', `权限策略拦截：禁止执行匹配「${decision.rule?.pattern ?? tool.name}」的操作${decision.rule?.description ? `（${decision.rule.description}）` : ''}`)
+          return
+        }
+      }
       const previous = run.blocks.find(block => block.type === 'tool_call' && block.id === tool.id)
       const update: ToolCall = { ...tool }
       if (previous) Object.assign(previous, update)
@@ -143,7 +196,21 @@ export function createEngine(db: Database, chat: ReturnType<typeof createChat>, 
       if (previous) Object.assign(previous, update)
       else run.blocks.push({ ...update, type: 'prompt' })
       // Persist prompts immediately so refreshes preserve unresolved cards.
-      persist(run)
+      const saved = persist(run)
+      if (saved) {
+        const dto = chat.dto(saved)
+        externalNotifier?.(dto)
+        if (push) {
+          const humans = chat.memberIds(run.channelId).filter(uid => uid !== run.botId)
+          push.notifyUsers(humans, {
+            title: `⚠️ 需要确认：${prompt.title.slice(0, 60)}`,
+            body: prompt.description?.slice(0, 120) || 'Agent 正在等待你的审批或选择',
+            url: `/?channel=${encodeURIComponent(run.channelId)}&message=${encodeURIComponent(saved.id)}`,
+            tag: `chlorim-prompt-${prompt.id}`,
+            urgent: true,
+          })
+        }
+      }
     }
     realtime.publish({
       type: 'message.delta', channel_id: run.channelId, thread_root_id: run.request.thread_root_id,
@@ -201,7 +268,10 @@ export function createEngine(db: Database, chat: ReturnType<typeof createChat>, 
       run.request.context = []
       signal.throwIfAborted()
       for await (const delta of runProvider(provider, secret.decrypt(provider.api_key_enc), bot, context,
-        run.request.scope_key, signal, run.request.channel_context, images)) applyDelta(run, delta)
+        run.request.scope_key, signal, run.request.channel_context, images, usage => {
+          run.inputTokens = usage.input_tokens
+          run.outputTokens = usage.output_tokens
+        })) applyDelta(run, delta)
       finish(run, 'done')
     } catch (error) {
       finish(run, 'error', providerError(error))
@@ -237,6 +307,20 @@ export function createEngine(db: Database, chat: ReturnType<typeof createChat>, 
     const target = chat.memberBots(run.channelId).find(({ user }) => user.id === run.botId && !user.disabled)
     if (!target) return finish(run, 'error', 'Bot is disabled or no longer in this channel')
     const { bot } = target
+    if (governance) {
+      const budget = governance.checkBudget(bot.user_id, bot.daily_budget_usd)
+      if (!budget.ok) {
+        opsLog?.log('warn', 'run', budget.reason, { bot_id: bot.user_id, channel_id: run.channelId })
+        return finish(run, 'error', budget.reason)
+      }
+      if (bot.mode !== 'provider') {
+        const policy = governance.evaluatePolicy(run.workspaceId, run.channelId, run.request.prompt)
+        if (policy.action === 'deny') {
+          opsLog?.log('warn', 'run', `Policy denied prompt via rule "${policy.rule?.pattern}"`, { bot_id: bot.user_id, channel_id: run.channelId })
+          return finish(run, 'error', `权限策略拦截：指令命中禁止规则「${policy.rule?.pattern ?? ''}」${policy.rule?.description ? `（${policy.rule.description}）` : ''}`)
+        }
+      }
+    }
     run.startedAt = Date.now()
     armIdleTimer(run)
     if (bot.mode === 'provider') { void stream(run, bot); return }
@@ -277,6 +361,7 @@ export function createEngine(db: Database, chat: ReturnType<typeof createChat>, 
     })
     const workDir = chat.effectiveWorkDir(room)
     const sharedMemory = buildMemoryContext(db, room.workspace_id, room.id)
+    const skillContext = governance?.buildSkillContext(room.workspace_id) ?? ''
     const actionGuide = bot.mode === 'local'
       ? [
         `ChiorIM context: channel_id=${room.id}${room.workspace_id ? `, workspace_id=${room.workspace_id}` : ''}, trigger_message_id=${source.id}.`,
@@ -288,7 +373,8 @@ export function createEngine(db: Database, chat: ReturnType<typeof createChat>, 
         '- React with emoji: POST /api/messages/{message_id}/reactions {"emoji":"👍"}',
       ].join('\n')
       : ''
-    const contextNotes = [room.system_context, sharedMemory, workDir ? `Workspace directory: ${workDir}` : '', actionGuide].filter(Boolean).join('\n\n')
+    const contextNotes = [room.system_context, sharedMemory, skillContext, workDir ? `Workspace directory: ${workDir}` : '', actionGuide].filter(Boolean).join('\n\n')
+    const promptChars = contextNotes.length + context.reduce((n, c) => n + c.content.length, 0) + source.content.length
     const run: Run = {
       request: {
         type: 'run.start', run_id: randomUUID(), message_id: row.id, channel_id: room.id, thread_root_id: row.thread_root_id,
@@ -300,6 +386,7 @@ export function createEngine(db: Database, chat: ReturnType<typeof createChat>, 
       },
       botId: bot.user_id, channelId: room.id, workspaceId: room.workspace_id, triggerMessageId: source.id,
       controller: new AbortController(), startedAt: Date.now(), content: '', blocks: [], size: 0, history, hops: row.bot_hop_count,
+      model: bot.model ?? bot.driver_hint ?? bot.mode, promptChars, inputTokens: 0, outputTokens: 0,
     }
     active.set(row.id, run)
     byRunId.set(run.request.run_id, run)
@@ -541,8 +628,12 @@ export function createEngine(db: Database, chat: ReturnType<typeof createChat>, 
     for (const run of [...active.values()]) finish(run, 'aborted')
   }
 
+  function setExternalNotifier(fn: (message: Message) => void) {
+    externalNotifier = fn
+  }
+
   return {
     trigger, drainQueued, regenerate, respond, botPostHops, resetSessions, bridgeEvent, disconnect,
-    abort, cancelMessages, cancelBot, assignBoardTask, activeRuns, close,
+    abort, cancelMessages, cancelBot, assignBoardTask, activeRuns, setExternalNotifier, close,
   }
 }

@@ -13,7 +13,7 @@ import { registerCommands } from './commands.js'
 import type { App, Services } from './app.js'
 
 export function registerChat(app: App, services: Services) {
-  const { db, chat, realtime, engine } = services
+  const { db, chat, realtime, engine, push, imBridge } = services
   registerDiscovery(app, services)
   registerCommands(app, services)
 
@@ -219,6 +219,22 @@ export function registerChat(app: App, services: Services) {
     const result = chat.send(user, c.req.param('id'), input, undefined, user.kind === 'bot' ? engine.botPostHops(user.id) : undefined)
     if (result.row.assignee_bot_id) engine.assignBoardTask(result.row, result.row.assignee_bot_id, user)
     else engine.trigger(result.row)
+    imBridge.onMessage(result.message)
+    const mentionedNames = new Set([...result.row.content.matchAll(/(?:^|\s)@([a-zA-Z0-9_-]{2,32})/g)].map(m => m[1].toLowerCase()))
+    if (mentionedNames.size) {
+      const memberIds = chat.memberIds(result.row.channel_id).filter(uid => uid !== user.id)
+      const targets = realtime.members(memberIds)
+        .filter(m => m.kind === 'human' && mentionedNames.has(m.username.toLowerCase()))
+        .map(m => m.id)
+      if (targets.length) {
+        push.notifyUsers(targets, {
+          title: `${user.display_name} 提到了你`,
+          body: result.row.content.slice(0, 140),
+          url: `/?channel=${encodeURIComponent(result.row.channel_id)}&message=${encodeURIComponent(result.row.id)}`,
+          tag: `chlorim-mention-${result.row.id}`,
+        })
+      }
+    }
     return c.json(result.message, 201)
   })
   app.post('/api/channels/:id/read', async c => {
