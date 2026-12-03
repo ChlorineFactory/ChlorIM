@@ -93,6 +93,14 @@ export const bridgeUpSchema = z.discriminatedUnion('type', [
     stderr: z.string().max(65_536),
     error: z.string().max(1000).optional(),
   }),
+  z.object({
+    type: z.literal('bridge.metrics'),
+    cpu_load: z.number().nonnegative(),
+    mem_used_pct: z.number().min(0).max(100),
+    disk_free_mb: z.number().nonnegative().optional(),
+    active_tasks: z.number().int().nonnegative(),
+    uptime_s: z.number().int().nonnegative(),
+  }),
   pong,
 ]).refine(value => value.type !== 'run.delta' || validDelta(value))
 

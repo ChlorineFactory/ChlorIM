@@ -194,7 +194,88 @@ export const messageSchema = z.object({
   bot_hop_count: z.number().int().nonnegative(), reply_count: z.number().int().nonnegative(),
   council_group_id: idSchema.nullable().optional().default(null),
   forked_from_message_id: idSchema.nullable().optional().default(null),
+  assignee_bot_id: idSchema.nullable().optional().default(null),
   created_at: timestampSchema, updated_at: timestampSchema,
+})
+export const bridgeMetricsSchema = z.object({
+  cpu_load: z.number().nonnegative(),
+  mem_used_pct: z.number().min(0).max(100),
+  disk_free_mb: z.number().nonnegative().optional(),
+  active_tasks: z.number().int().nonnegative(),
+  uptime_s: z.number().int().nonnegative(),
+  reported_at: timestampSchema,
+})
+export const automationSchema = z.object({
+  id: idSchema,
+  name: displayNameSchema,
+  kind: z.enum(['cron', 'webhook_rule']),
+  enabled: z.boolean(),
+  channel_id: idSchema,
+  channel_name: z.string(),
+  bot_id: idSchema,
+  bot_username: z.string(),
+  bot_display_name: z.string(),
+  cron_expr: z.string().nullable(),
+  timezone: z.string(),
+  webhook_id: idSchema.nullable(),
+  match_regex: z.string().nullable(),
+  prompt_template: z.string(),
+  create_thread: z.boolean(),
+  last_run_at: timestampSchema.nullable(),
+  next_run_at: timestampSchema.nullable(),
+  created_by: idSchema,
+  created_at: timestampSchema,
+})
+export const automationRunSchema = z.object({
+  id: idSchema,
+  automation_id: idSchema,
+  status: z.enum(['running', 'ok', 'error']),
+  message_id: idSchema.nullable(),
+  summary: z.string(),
+  started_at: timestampSchema,
+  finished_at: timestampSchema.nullable(),
+})
+export const opsLogEntrySchema = z.object({
+  id: z.string(),
+  ts: timestampSchema,
+  level: z.enum(['info', 'warn', 'error']),
+  category: z.enum(['bridge', 'run', 'automation', 'webhook', 'system']),
+  message: z.string(),
+  meta: z.record(z.unknown()).optional(),
+})
+export const opsOverviewSchema = z.object({
+  version: z.string(),
+  uptime_s: z.number().int().nonnegative(),
+  memory_mb: z.object({ rss: z.number(), heap_used: z.number(), heap_total: z.number() }),
+  db_size_kb: z.number().int().nonnegative(),
+  clients_online: z.number().int().nonnegative(),
+  active_runs: z.array(z.object({
+    run_id: idSchema,
+    message_id: idSchema,
+    channel_id: idSchema,
+    bot_id: idSchema,
+    bot_username: z.string(),
+    started_at: timestampSchema,
+  })),
+  queued_runs: z.array(z.object({
+    message_id: idSchema,
+    channel_id: idSchema,
+    bot_id: idSchema,
+    bot_username: z.string(),
+    created_at: timestampSchema,
+  })),
+  devices: z.array(bridgeDeviceSchema.extend({
+    version: z.string().nullable(),
+    metrics: bridgeMetricsSchema.nullable(),
+  })),
+})
+export const systemVersionSchema = z.object({
+  current: z.string(),
+  latest: z.string().nullable(),
+  update_available: z.boolean(),
+  release_url: z.string().nullable(),
+  notes: z.string(),
+  checked_at: timestampSchema,
 })
 export const memorySchema = z.object({
   id: idSchema,
@@ -303,3 +384,9 @@ export type ChannelFile = z.infer<typeof channelFileSchema>
 export type Webhook = z.infer<typeof webhookSchema>
 export type SearchHit = z.infer<typeof searchHitSchema>
 export type Memory = z.infer<typeof memorySchema>
+export type BridgeMetrics = z.infer<typeof bridgeMetricsSchema>
+export type Automation = z.infer<typeof automationSchema>
+export type AutomationRun = z.infer<typeof automationRunSchema>
+export type OpsLogEntry = z.infer<typeof opsLogEntrySchema>
+export type OpsOverview = z.infer<typeof opsOverviewSchema>
+export type SystemVersion = z.infer<typeof systemVersionSchema>

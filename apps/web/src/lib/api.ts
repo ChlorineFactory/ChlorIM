@@ -1,15 +1,17 @@
 import {
-  apiErrorSchema, attachmentSchema, bookmarkListSchema, bookmarkSchema, bridgeDeviceListSchema,
+  apiErrorSchema, attachmentSchema, automationListSchema, automationRunListSchema, automationRunSchema, automationSchema,
+  bookmarkListSchema, bookmarkSchema, bridgeDeviceListSchema,
   bridgeFsListSchema, channelFileListSchema, clearedSessionsResponseSchema, codeFileResponseSchema, codeTreeResponseSchema,
   fsActionResultSchema, gitCommitResponseSchema, gitDiffResponseSchema, gitStatusResponseSchema,
   localAgentStatusSchema, memoryListSchema, memorySchema, messagePageSchema,
-  messageSchema, okResponseSchema, pinListSchema, reactionToggleResponseSchema, searchHitListSchema,
-  sessionListSchema, sessionResponseSchema, slashCommandResponseSchema, webhookCreatedSchema, webhookListSchema,
+  messageSchema, okResponseSchema, opsLogListSchema, opsOverviewSchema, pinListSchema, reactionToggleResponseSchema, searchHitListSchema,
+  sessionListSchema, sessionResponseSchema, slashCommandResponseSchema, systemVersionSchema, webhookCreatedSchema, webhookListSchema,
 } from '@chiorim/shared'
 import type {
-  Attachment, Bookmark, BridgeDevice, BridgeFsList, ChannelFile, CodeFileResponse, CodeTreeResponse,
+  Attachment, Automation, AutomationRun, Bookmark, BridgeDevice, BridgeFsList, ChannelFile, CodeFileResponse, CodeTreeResponse,
   CreatedWebhook, GitCommitResponse, GitDiffResponse, GitStatusResponse, LocalAgentStatus, Memory, Message,
-  ReactionSummary, SearchHit, SendMessageRequest, SessionInfo, SessionResponse, SlashCommandResponse, Webhook,
+  OpsLogEntry, OpsOverview, ReactionSummary, SearchHit, SendMessageRequest, SessionInfo, SessionResponse,
+  SlashCommandResponse, SystemVersion, Webhook,
 } from '@chiorim/shared'
 import { ZodError } from 'zod'
 import type { ZodType, ZodTypeDef } from 'zod'
@@ -219,6 +221,42 @@ export const synthesizeCouncil = (groupId: string, judge_bot_id: string, prompt?
 
 export const forkMessage = (messageId: string, note?: string): Promise<Message> =>
   api(`/messages/${messageId}/fork`, messageSchema, 'POST', note?.trim() ? { note: note.trim() } : {})
+
+export const listAutomations = (): Promise<Automation[]> => api('/automations', automationListSchema)
+export const createAutomation = (payload: {
+  name: string; kind: 'cron' | 'webhook_rule'; enabled?: boolean; channel_id: string; bot_id: string
+  cron_expr?: string | null; timezone?: string; webhook_id?: string | null; match_regex?: string | null
+  prompt_template: string; create_thread?: boolean
+}): Promise<Automation> => api('/automations', automationSchema, 'POST', payload)
+export const updateAutomation = (id: string, payload: Record<string, unknown>): Promise<Automation> =>
+  api(`/automations/${id}`, automationSchema, 'PATCH', payload)
+export const deleteAutomation = (id: string) => remove(`/automations/${id}`)
+export const runAutomationNow = (id: string): Promise<AutomationRun> =>
+  api(`/automations/${id}/run`, automationRunSchema, 'POST')
+export const listAutomationRuns = (id: string): Promise<AutomationRun[]> =>
+  api(`/automations/${id}/runs`, automationRunListSchema)
+
+export const getOpsOverview = (): Promise<OpsOverview> => api('/admin/ops/overview', opsOverviewSchema)
+export const getOpsLogs = (limit = 100, category?: string): Promise<OpsLogEntry[]> => {
+  const query = new URLSearchParams({ limit: String(limit) })
+  if (category) query.set('category', category)
+  return api(`/admin/ops/logs?${query}`, opsLogListSchema)
+}
+export const checkSystemVersion = (refresh = false): Promise<SystemVersion> =>
+  api(`/admin/system/version${refresh ? '?refresh=1' : ''}`, systemVersionSchema)
+export async function downloadSystemBackup() {
+  const resp = await fetch('/api/admin/system/backup', { method: 'POST', credentials: 'same-origin' })
+  if (!resp.ok) throw new ApiFailure(resp.status, `备份下载失败（${resp.status}）`)
+  const blob = await resp.blob()
+  const disposition = resp.headers.get('Content-Disposition') ?? ''
+  const match = /filename="([^"]+)"/.exec(disposition)
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = match?.[1] ?? 'chiorim-backup.tar.gz'
+  a.click()
+  URL.revokeObjectURL(url)
+}
 
 export async function copyText(text: string) {
   if (navigator.clipboard) {

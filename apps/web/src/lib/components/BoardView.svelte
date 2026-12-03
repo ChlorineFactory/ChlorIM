@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CheckCircle2, Circle, MessageSquare, SmilePlus, StickyNote } from 'lucide-svelte'
+  import { Bot, CheckCircle2, Circle, MessageSquare, SmilePlus, StickyNote } from 'lucide-svelte'
   import type { Attachment, Channel } from '@chiorim/shared'
   import { formatStamp } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
@@ -23,6 +23,7 @@
     open: (feed?.rows ?? []).filter(item => (item.board_status ?? 'open') === 'open').length,
     done: (feed?.rows ?? []).filter(item => item.board_status === 'done').length,
   })
+  const roomBots = $derived(workspace.roomMembers.filter(m => m.kind === 'bot' && !m.disabled))
 </script>
 
 <div class="board-shell">
@@ -90,6 +91,18 @@
                 <SmilePlus size={12} />
               </button>
             </div>
+            {#if roomBots.length}
+              <label class="board-assign" title="指派 Bot 在 Thread 中自动执行">
+                <Bot size={12} />
+                <select value={note.assignee_bot_id ?? ''}
+                  onchange={(e) => void workspace.assignBoardBot(note, e.currentTarget.value || null).catch(err => workspace.report(err))}>
+                  <option value="">指派 Bot…</option>
+                  {#each roomBots as b (b.id)}
+                    <option value={b.id}>@{b.username}</option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
             <button type="button" class="board-discuss" onclick={() => workspace.openThread(note.id)}>
               <MessageSquare size={13} />
               {note.reply_count ? `${note.reply_count} 条讨论` : '回复讨论'}

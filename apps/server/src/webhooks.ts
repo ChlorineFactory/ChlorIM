@@ -10,7 +10,7 @@ import { randomHex, sha256 } from './security.js'
 
 const dto = ({ token_hash: _, ...row }: WebhookRow): Webhook => row
 
-export function registerWebhooks(app: App, { chat, db, engine, limits }: Services) {
+export function registerWebhooks(app: App, { chat, db, engine, limits, automation, opsLog }: Services) {
   app.get('/api/channels/:id/webhooks', c => {
     const channel = chat.manageChannel(c.req.param('id'), c.get('user'))
     return c.json(db.select().from(webhooks).where(eq(webhooks.channel_id, channel.id)).orderBy(webhooks.created_at).all().map(dto))
@@ -49,7 +49,9 @@ export function registerWebhooks(app: App, { chat, db, engine, limits }: Service
     const message = chat.insert({ channel_id: channel.id, author_id: current.webhook.created_by, content: input.content,
       webhook_name: input.username ?? current.webhook.name, board_status: channel.type === 'board' ? 'open' : null })
     const result = chat.created(message)
+    opsLog.log('info', 'webhook', `Incoming webhook "${input.username ?? current.webhook.name}" posted to #${channel.name}`)
     if (input.trigger_bots) engine.trigger(message)
+    automation.onWebhookMessage(current.webhook.id, input.username ?? current.webhook.name, message)
     return c.json(result, 201)
   })
 }

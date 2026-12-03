@@ -1,7 +1,7 @@
 import { execFile, spawnSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import { appendFileSync, closeSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { hostname } from 'node:os'
+import { freemem, hostname, loadavg, totalmem, uptime } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { WebSocket } from 'ws'
 import { bridgeDownSchema, bridgeUpSchema } from '@chiorim/shared'
@@ -313,15 +313,31 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
             driver: config.driver,
             cwd: config.cwd,
             allowed_roots: effectiveRoots(),
-            version: '0.5.0',
+            version: '0.7.0',
           })
           connected = true
           lastError = undefined
           failures = 0
           log(`${config.name} connected`)
           changed()
+          const total = totalmem() || 1
+          send(ws, {
+            type: 'bridge.metrics',
+            cpu_load: Math.round((loadavg()[0] ?? 0) * 100) / 100,
+            mem_used_pct: Math.min(100, Math.max(0, Math.round(((total - freemem()) / total) * 1000) / 10)),
+            active_tasks: tasks.size,
+            uptime_s: Math.floor(uptime()),
+          })
         } else if (event.type === 'ping') {
           send(ws, { type: 'pong' })
+          const total = totalmem() || 1
+          send(ws, {
+            type: 'bridge.metrics',
+            cpu_load: Math.round((loadavg()[0] ?? 0) * 100) / 100,
+            mem_used_pct: Math.min(100, Math.max(0, Math.round(((total - freemem()) / total) * 1000) / 10)),
+            active_tasks: tasks.size,
+            uptime_s: Math.floor(uptime()),
+          })
         } else if (connected && event.type === 'run.abort') {
           tasks.get(event.run_id)?.controller.abort()
         } else if (connected && event.type === 'run.start') {

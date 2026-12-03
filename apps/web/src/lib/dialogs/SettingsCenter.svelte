@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
-    Bot, KeyRound, LogOut, Palette, Server, Shield, Terminal, UserRound, X,
+    Activity, Bot, Clock, KeyRound, LogOut, Palette, Server, Shield, Terminal, UserRound, X,
   } from 'lucide-svelte'
   import type { SettingsTab, Workspace } from '$lib/stores/workspace.svelte'
   import Profile from './Profile.svelte'
@@ -11,6 +11,8 @@
   import Providers from './Providers.svelte'
   import MembersInvites from './MembersInvites.svelte'
   import BridgeGuide from './BridgeGuide.svelte'
+  import Automations from './Automations.svelte'
+  import OpsMonitor from './OpsMonitor.svelte'
 
   let { workspace, close }: { workspace: Workspace; close: () => void } = $props()
   let dialog: HTMLDialogElement
@@ -69,7 +71,13 @@
         <button type="button" class:active={active === 'providers'} onclick={() => pick('providers')}>
           <Server size={15} /> 模型 Providers
         </button>
+        <button type="button" class:active={active === 'automations'} onclick={() => pick('automations')}>
+          <Clock size={15} /> 自动化与定时任务
+        </button>
         {#if isAdmin}
+          <button type="button" class:active={active === 'ops'} onclick={() => pick('ops')}>
+            <Activity size={15} /> 运维监控与备份
+          </button>
           <button type="button" class:active={active === 'members'} onclick={() => pick('members')}>
             <KeyRound size={15} /> 成员与邀请码
           </button>
@@ -94,6 +102,8 @@
             : active === 'appearance' ? '外观与提醒'
             : active === 'bots' ? 'Bots & Agents'
             : active === 'providers' ? '模型 Providers'
+            : active === 'automations' ? '自动化与定时任务'
+            : active === 'ops' ? '运维监控与备份'
             : active === 'members' ? '成员与邀请码'
             : 'Bridge & MCP 接入指南'}
         </h2>
@@ -111,6 +121,10 @@
           <Bots {workspace} />
         {:else if active === 'providers'}
           <Providers {workspace} admin={isAdmin} />
+        {:else if active === 'automations'}
+          <Automations {workspace} />
+        {:else if active === 'ops' && isAdmin}
+          <OpsMonitor {workspace} />
         {:else if active === 'members' && isAdmin}
           <MembersInvites {workspace} />
         {:else if active === 'bridge'}

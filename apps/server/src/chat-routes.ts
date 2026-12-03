@@ -217,7 +217,8 @@ export function registerChat(app: App, services: Services) {
     const input = await body(c, sendMessageSchema)
     const user = c.get('user')
     const result = chat.send(user, c.req.param('id'), input, undefined, user.kind === 'bot' ? engine.botPostHops(user.id) : undefined)
-    engine.trigger(result.row)
+    if (result.row.assignee_bot_id) engine.assignBoardTask(result.row, result.row.assignee_bot_id, user)
+    else engine.trigger(result.row)
     return c.json(result.message, 201)
   })
   app.post('/api/channels/:id/read', async c => {
@@ -230,7 +231,7 @@ export function registerChat(app: App, services: Services) {
     const user = c.get('user')
     const row = chat.messageRow(c.req.param('id'))
     const room = chat.access(row.channel_id, user.id)
-    if (patch.board_status !== undefined) chat.validateBoardStatus(room, row.thread_root_id)
+    if (patch.board_status !== undefined || patch.assignee_bot_id !== undefined) chat.validateBoardStatus(room, row.thread_root_id)
     if (patch.content !== undefined) {
       if (!user.is_admin && row.author_id !== user.id) fail(403, 'FORBIDDEN', 'Message author or administrator required')
       if (row.status === 'streaming') fail(409, 'RUN_ACTIVE', 'Abort the run before editing this message')
@@ -241,6 +242,9 @@ export function registerChat(app: App, services: Services) {
     const updated = db.update(messages).set({ ...patch, updated_at: Date.now() }).where(eq(messages.id, row.id)).returning().get()
     const message = chat.dto(updated)
     realtime.publish({ type: 'message.updated', message }, row.channel_id)
+    if (patch.assignee_bot_id && patch.assignee_bot_id !== row.assignee_bot_id) {
+      engine.assignBoardTask(updated, patch.assignee_bot_id, user)
+    }
     return c.json(message)
   })
   app.delete('/api/messages/:id', c => {

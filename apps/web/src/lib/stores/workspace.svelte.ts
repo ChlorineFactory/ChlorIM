@@ -17,7 +17,7 @@ import {
 export const scopeKey = (channel: string, thread?: string | null) => thread ? `${channel}/${thread}` : channel
 
 export type RightPanelMode = 'members' | 'thread' | 'pins' | 'files' | 'bookmarks' | 'code' | 'git' | 'terminal' | 'memory' | 'artifacts'
-export type SettingsTab = 'profile' | 'security' | 'appearance' | 'bots' | 'providers' | 'members' | 'bridge'
+export type SettingsTab = 'profile' | 'security' | 'appearance' | 'bots' | 'providers' | 'members' | 'bridge' | 'automations' | 'ops'
 
 type Feed = {
   rows: Message[]
@@ -802,6 +802,17 @@ export class Workspace {
       messagePatchSchema.parse({ board_status }),
     )
     this.applyMessage(updated)
+  }
+
+  async assignBoardBot(message: Message, assignee_bot_id: string | null) {
+    const updated = await api(
+      `/messages/${message.id}`, messageSchema, 'PATCH',
+      messagePatchSchema.parse({ assignee_bot_id }),
+    )
+    this.applyMessage(updated)
+    if (assignee_bot_id) {
+      this.toast('已指派 Bot 在 Thread 中自动处理，完成后将自动标记为已处理', 'success')
+    }
   }
 
   setReply(channelId: string, threadId: string | null, message: Message | null) {

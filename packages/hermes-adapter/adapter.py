@@ -21,6 +21,7 @@ import logging
 import mimetypes
 import os
 import re
+import shutil
 import socket
 import subprocess
 import time
@@ -360,6 +361,7 @@ class ChlorIMAdapter(BasePlatformAdapter):
         self._ready_event = asyncio.Event()
         self._bot_id: Optional[str] = None
         self._bot_username: Optional[str] = None
+        self._started_mono = time.monotonic()
         self._channels_cache: Dict[str, Dict[str, Any]] = {}
 
         # Active ChlorIM run.start turns indexed by (channel_id, thread_root_id), message_id, virtual part_id, and run_id
@@ -1003,12 +1005,14 @@ class ChlorIMAdapter(BasePlatformAdapter):
                     "driver": "hermes",
                     "cwd": self.cwd,
                     "allowed_roots": self.allowed_roots,
-                    "version": "0.5.0",
+                    "version": "0.7.0",
                 })
                 self._mark_connected()
                 self._ready_event.set()
+                await self._send_metrics()
             elif kind == "ping":
                 await self._ws_send({"type": "pong"})
+                await self._send_metrics()
             elif kind == "fs.list":
                 asyncio.create_task(
                     self._handle_fs_list(event.get("request_id", ""), event.get("path")),
@@ -1043,6 +1047,42 @@ class ChlorIMAdapter(BasePlatformAdapter):
                 run = self._runs_by_id.get(event.get("run_id", ""))
                 if run and run.task and not run.task.done():
                     run.task.cancel()
+
+    async def _send_metrics(self) -> None:
+        try:
+            cpu_load = round(float(os.getloadavg()[0]), 2) if hasattr(os, "getloadavg") else 0.0
+        except OSError:
+            cpu_load = 0.0
+        mem_pct = 0.0
+        try:
+            if os.path.isfile("/proc/meminfo"):
+                info: Dict[str, int] = {}
+                with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+                    for line in fh:
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            info[parts[0].rstrip(":")] = int(parts[1])
+                total = info.get("MemTotal", 0)
+                avail = info.get("MemAvailable", info.get("MemFree", 0))
+                if total > 0:
+                    mem_pct = round(max(0.0, min(100.0, (total - avail) * 100.0 / total)), 1)
+        except Exception:
+            mem_pct = 0.0
+        disk_free_mb: Optional[int] = None
+        try:
+            disk_free_mb = int(shutil.disk_usage(self.cwd).free // (1024 * 1024))
+        except OSError:
+            disk_free_mb = None
+        frame: Dict[str, Any] = {
+            "type": "bridge.metrics",
+            "cpu_load": cpu_load,
+            "mem_used_pct": mem_pct,
+            "active_tasks": len(self._runs_by_id),
+            "uptime_s": int(max(0.0, time.monotonic() - self._started_mono)),
+        }
+        if disk_free_mb is not None:
+            frame["disk_free_mb"] = disk_free_mb
+        await self._ws_send(frame)
 
     async def _handle_fs_list(self, request_id: str, requested_path: Optional[str]) -> None:
         try:

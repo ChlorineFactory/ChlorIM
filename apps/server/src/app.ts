@@ -6,6 +6,8 @@ import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
 import type { Context } from 'hono'
 import type { User } from '@chiorim/shared'
+import { createAutomationService } from './automation.js'
+import type { AutomationService } from './automation.js'
 import { COOKIE, bearer, registerAuth, requestToken } from './auth.js'
 import { createChat } from './chat.js'
 import { registerChat } from './chat-routes.js'
@@ -17,6 +19,8 @@ import { createLocalRunner } from './local-runner.js'
 import type { LocalAgentOptions, LocalRunner } from './local-runner.js'
 import { registerManagement } from './management.js'
 import { registerMemories } from './memory.js'
+import { createOpsLog, registerOps } from './ops.js'
+import type { OpsLog } from './ops.js'
 import { createRealtime } from './realtime.js'
 import { createSecretBox, loadSecret } from './security.js'
 import { registerUploads } from './uploads.js'
@@ -46,6 +50,8 @@ export type Services = OpenDatabase & {
   chat: ReturnType<typeof createChat>
   engine: ReturnType<typeof createEngine>
   localRunner: LocalRunner
+  opsLog: OpsLog
+  automation: AutomationService
   secret: ReturnType<typeof createSecretBox>
   dataDir: string
   secureCookies: boolean
@@ -63,10 +69,12 @@ function createServices(options: ServerOptions): Services {
   const secret = createSecretBox(loadSecret(dataDir, options.appSecret))
   const { db, sqlite } = openDatabase(options.database ?? resolve(dataDir, 'chiorim.db'))
   const localRunner = createLocalRunner(options.localAgent)
+  const opsLog = createOpsLog()
   const realtime = createRealtime(db, localRunner)
   const chat = createChat(db, realtime.publish, realtime.direct)
-  const engine = createEngine(db, chat, realtime, secret, dataDir, localRunner)
-  return { db, sqlite, realtime, chat, engine, localRunner, secret, dataDir, limits: createRateLimits(options.rateLimit ?? true), secureCookies: options.secureCookies ?? false, bridgePublicUrl: options.bridgePublicUrl }
+  const engine = createEngine(db, chat, realtime, secret, dataDir, localRunner, opsLog)
+  const automation = createAutomationService({ db, chat, engine, opsLog })
+  return { db, sqlite, realtime, chat, engine, localRunner, opsLog, automation, secret, dataDir, limits: createRateLimits(options.rateLimit ?? true), secureCookies: options.secureCookies ?? false, bridgePublicUrl: options.bridgePublicUrl }
 }
 
 export function createApp(options: ServerOptions = {}): ChiorApp {
@@ -191,6 +199,8 @@ export function createApp(options: ServerOptions = {}): ChiorApp {
   registerManagement(app, services, chatRoutes)
   registerMemories(app, services)
   registerWorkbench(app, services)
+  registerOps(app, services)
+  services.automation.registerRoutes(app)
   registerWebhooks(app, services)
   registerUploads(app, services.dataDir, uploadLimit, publicUploads)
   const defaultWebDir = import.meta.url.includes('/$bunfs/')

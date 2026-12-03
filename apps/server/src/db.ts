@@ -90,6 +90,7 @@ export const messages = sqliteTable('messages', {
   bot_hop_count: integer().notNull().default(0),
   council_group_id: text(),
   forked_from_message_id: text().references((): AnySQLiteColumn => messages.id, { onDelete: 'set null' }),
+  assignee_bot_id: text().references(() => users.id, { onDelete: 'set null' }),
   created_at: integer().notNull(), updated_at: integer().notNull(),
 }, t => [
   index('messages_channel_thread_time').on(t.channel_id, t.thread_root_id, t.created_at, t.id),
@@ -149,6 +150,33 @@ export const workspaceMemories = sqliteTable('workspace_memories', {
   created_at: integer().notNull(),
   updated_at: integer().notNull(),
 }, t => [index('workspace_memories_scope').on(t.workspace_id, t.channel_id, t.pinned)])
+export const automations = sqliteTable('automations', {
+  id: text().primaryKey(),
+  name: text().notNull(),
+  kind: text({ enum: ['cron', 'webhook_rule'] }).notNull(),
+  enabled: integer({ mode: 'boolean' }).notNull().default(true),
+  channel_id: text().notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  bot_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  cron_expr: text(),
+  timezone: text().notNull().default('Asia/Shanghai'),
+  webhook_id: text().references(() => webhooks.id, { onDelete: 'cascade' }),
+  match_regex: text(),
+  prompt_template: text().notNull(),
+  create_thread: integer({ mode: 'boolean' }).notNull().default(false),
+  last_run_at: integer(),
+  next_run_at: integer(),
+  created_by: text().notNull().references(() => users.id),
+  created_at: integer().notNull(),
+}, t => [index('automations_due').on(t.kind, t.enabled, t.next_run_at)])
+export const automationRuns = sqliteTable('automation_runs', {
+  id: text().primaryKey(),
+  automation_id: text().notNull().references(() => automations.id, { onDelete: 'cascade' }),
+  status: text({ enum: ['running', 'ok', 'error'] }).notNull(),
+  message_id: text().references(() => messages.id, { onDelete: 'set null' }),
+  summary: text().notNull().default(''),
+  started_at: integer().notNull(),
+  finished_at: integer(),
+}, t => [index('automation_runs_auto').on(t.automation_id, t.started_at)])
 
 const migrations = [`
 CREATE TABLE users (
@@ -320,6 +348,37 @@ CREATE INDEX workspace_memories_scope ON workspace_memories(workspace_id, channe
 ALTER TABLE messages ADD COLUMN council_group_id TEXT;
 ALTER TABLE messages ADD COLUMN forked_from_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL;
 CREATE INDEX messages_council_group ON messages(council_group_id);
+`, `
+CREATE TABLE automations (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('cron', 'webhook_rule')),
+  enabled INTEGER NOT NULL DEFAULT 1,
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  bot_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  cron_expr TEXT,
+  timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+  webhook_id TEXT REFERENCES webhooks(id) ON DELETE CASCADE,
+  match_regex TEXT,
+  prompt_template TEXT NOT NULL,
+  create_thread INTEGER NOT NULL DEFAULT 0,
+  last_run_at INTEGER,
+  next_run_at INTEGER,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX automations_due ON automations(kind, enabled, next_run_at);
+CREATE TABLE automation_runs (
+  id TEXT PRIMARY KEY NOT NULL,
+  automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK(status IN ('running', 'ok', 'error')),
+  message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER
+);
+CREATE INDEX automation_runs_auto ON automation_runs(automation_id, started_at);
+ALTER TABLE messages ADD COLUMN assignee_bot_id TEXT REFERENCES users(id) ON DELETE SET NULL;
 `]
 
 export type Database = BetterSQLite3Database
@@ -405,3 +464,5 @@ export type MessageRow = typeof messages.$inferSelect
 export type ProviderRow = typeof providers.$inferSelect
 export type WebhookRow = typeof webhooks.$inferSelect
 export type WorkspaceMemoryRow = typeof workspaceMemories.$inferSelect
+export type AutomationRow = typeof automations.$inferSelect
+export type AutomationRunRow = typeof automationRuns.$inferSelect

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { and, eq, inArray, isNotNull, or } from 'drizzle-orm'
 import { WebSocket } from 'ws'
-import type { BridgeDown, BridgeFsList, BridgeRuntime, BridgeUp, ClientDown, Member } from '@chiorim/shared'
+import type { BridgeDown, BridgeFsList, BridgeMetrics, BridgeRuntime, BridgeUp, ClientDown, Member } from '@chiorim/shared'
 import { publicUser } from './chat.js'
 import { bots, channelMembers, users } from './db.js'
 import type { Database } from './db.js'
@@ -21,6 +21,7 @@ export function writeSocket(ws: WebSocket, data: ClientDown | BridgeDown) {
 export function createRealtime(db: Database, localRunner?: LocalRunner) {
   const clients = new Set<ClientConnection>()
   const bridges = new Map<string, BridgeConnection>()
+  const metricsMap = new Map<string, BridgeMetrics>()
   const fsPending = new Map<string, {
     botId: string
     resolve: (result: BridgeFsList) => void
@@ -126,6 +127,7 @@ export function createRealtime(db: Database, localRunner?: LocalRunner) {
   function detach(id: string, bridge: BridgeConnection) {
     if (bridges.get(id) !== bridge) return
     bridges.delete(id)
+    metricsMap.delete(id)
     for (const pendingMap of [fsPending, treePending, readPending, gitPending]) {
       for (const [reqId, pending] of pendingMap) {
         if (pending.botId !== id) continue
@@ -265,6 +267,14 @@ export function createRealtime(db: Database, localRunner?: LocalRunner) {
     else pending.resolve({ ok: event.ok, stdout: event.stdout, stderr: event.stderr })
   }
 
+  function setMetrics(id: string, metrics: Omit<BridgeMetrics, 'reported_at'>) {
+    metricsMap.set(id, { ...metrics, reported_at: Date.now() })
+  }
+
+  function getMetrics(id: string): BridgeMetrics | undefined {
+    return metricsMap.get(id)
+  }
+
   function closeBridge(id: string, reason: string) {
     const bridge = bridges.get(id)
     if (!bridge) return
@@ -276,5 +286,6 @@ export function createRealtime(db: Database, localRunner?: LocalRunner) {
     clients, bridges, closeBridge, publish, direct, clientIds, runtime, allRuntimes, online, members,
     memberUpdated, hello, detach, listBridgeFs, resolveBridgeFs,
     listBridgeTree, resolveBridgeTree, readBridgeFile, resolveBridgeRead, execBridgeGit, resolveBridgeGit,
+    setMetrics, getMetrics,
   }
 }

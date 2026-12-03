@@ -8,6 +8,7 @@ import type { BotRow, ChannelRow, Database, MessageRow } from './db.js'
 import { fail } from './errors.js'
 import type { LocalRunner } from './local-runner.js'
 import { buildMemoryContext } from './memory.js'
+import type { OpsLog } from './ops.js'
 import { providerError, runProvider } from './providers.js'
 import { writeSocket } from './realtime.js'
 import type { BridgeConnection, createRealtime } from './realtime.js'
@@ -45,7 +46,7 @@ type Run = {
 }
 
 export function createEngine(db: Database, chat: ReturnType<typeof createChat>, realtime: ReturnType<typeof createRealtime>,
-  secret: ReturnType<typeof createSecretBox>, dataDir: string, localRunner?: LocalRunner) {
+  secret: ReturnType<typeof createSecretBox>, dataDir: string, localRunner?: LocalRunner, opsLog?: OpsLog) {
   const active = new Map<string, Run>()
   const byRunId = new Map<string, Run>()
   const queues = new Map<string, Run[]>()
@@ -90,7 +91,21 @@ export function createEngine(db: Database, chat: ReturnType<typeof createChat>, 
     if (queue && !queue.length) queues.delete(key)
     if (row) {
       realtime.publish({ type: 'message.updated', message: chat.dto(row) }, row.channel_id)
-      if (status === 'done') trigger(row)
+      if (status === 'error') {
+        opsLog?.log('error', 'run', `Bot run failed: ${error || 'unknown error'}`, { bot_id: run.botId, channel_id: run.channelId, message_id: row.id })
+      }
+      if (status === 'done') {
+        // Auto-complete board card when its assigned Bot finishes executing inside the card's Thread.
+        if (run.request.thread_root_id) {
+          const rootCard = db.select().from(messages).where(eq(messages.id, run.request.thread_root_id)).get()
+          if (rootCard && rootCard.board_status === 'open' && rootCard.assignee_bot_id === run.botId) {
+            const doneCard = db.update(messages).set({ board_status: 'done', updated_at: Date.now() })
+              .where(eq(messages.id, rootCard.id)).returning().get()
+            if (doneCard) realtime.publish({ type: 'message.updated', message: chat.dto(doneCard) }, doneCard.channel_id)
+          }
+        }
+        trigger(row)
+      }
     }
     if (head && queue?.length && !closed) queueMicrotask(() => start(queue[0]))
   }
@@ -494,10 +509,40 @@ export function createEngine(db: Database, chat: ReturnType<typeof createChat>, 
     for (const item of queued) abortQueuedRow(item.message_id)
   }
 
+  function assignBoardTask(card: MessageRow, botId: string, actor: User) {
+    let target = chat.memberBots(card.channel_id).find(({ user }) => user.id === botId && !user.disabled)
+    if (!target) {
+      const candidate = db.select({ bot: bots, user: users }).from(bots)
+        .innerJoin(users, eq(bots.user_id, users.id))
+        .where(and(eq(bots.user_id, botId), eq(users.disabled, false)))
+        .get()
+      if (!candidate) fail(400, 'BOT_UNAVAILABLE', 'Assigned Bot does not exist or is disabled')
+      chat.addMembers(card.channel_id, [botId])
+      chat.notifyChannel(card.channel_id)
+      target = candidate
+    }
+    const prompt = `@${target.user.username} 请处理以下任务卡片并在完成后给出总结：\n\n${card.content}`
+    const { row } = chat.send(actor, card.channel_id, { content: prompt, thread_root_id: card.id })
+    trigger(row, new Set([botId]))
+  }
+
+  function activeRuns() {
+    return [...active.values()].map(run => ({
+      run_id: run.request.run_id,
+      message_id: run.request.message_id,
+      channel_id: run.channelId,
+      bot_id: run.botId,
+      started_at: run.startedAt,
+    }))
+  }
+
   function close() {
     closed = true
     for (const run of [...active.values()]) finish(run, 'aborted')
   }
 
-  return { trigger, drainQueued, regenerate, respond, botPostHops, resetSessions, bridgeEvent, disconnect, abort, cancelMessages, cancelBot, close }
+  return {
+    trigger, drainQueued, regenerate, respond, botPostHops, resetSessions, bridgeEvent, disconnect,
+    abort, cancelMessages, cancelBot, assignBoardTask, activeRuns, close,
+  }
 }

@@ -33,7 +33,7 @@ function cookieToken(request: IncomingMessage) {
 type ChiorServer = OpenDatabase & { app: App; server: Server; close(): Promise<void> }
 
 export function createChiorServer(options: ServerOptions = {}): ChiorServer {
-  const { app, identity, sessionById, botIdentity, allowedOrigin, sqlite, db, chat, engine, realtime, localRunner } = createApp(options)
+  const { app, identity, sessionById, botIdentity, allowedOrigin, sqlite, db, chat, engine, realtime, localRunner, opsLog, automation } = createApp(options)
   const server = createServer(getRequestListener(app.fetch))
   server.on('listening', () => {
     const addr = server.address()
@@ -142,6 +142,7 @@ export function createChiorServer(options: ServerOptions = {}): ChiorServer {
         ws.on('close', () => {
           clearTimeout(helloDeadline)
           if (closing) return
+          if (connection.runtime) opsLog.log('warn', 'bridge', `Device @${user.username} (${connection.runtime.hostname}) disconnected`)
           realtime.detach(user.id, connection)
           engine.disconnect(connection)
         })
@@ -155,7 +156,11 @@ export function createChiorServer(options: ServerOptions = {}): ChiorServer {
               clearTimeout(helloDeadline)
               const { type: _, ...meta } = event
               realtime.hello(user.id, connection, meta)
+              opsLog.log('info', 'bridge', `Device @${user.username} connected (${meta.driver} on ${meta.hostname})`)
               engine.drainQueued(user.id)
+            } else if (connection.runtime && event.type === 'bridge.metrics') {
+              const { type: _, ...metrics } = event
+              realtime.setMetrics(user.id, metrics)
             } else if (connection.runtime && event.type === 'fs.list.result') {
               realtime.resolveBridgeFs(user.id, event)
             } else if (connection.runtime && event.type === 'fs.tree.result') {
@@ -237,6 +242,7 @@ export function createChiorServer(options: ServerOptions = {}): ChiorServer {
     closing = true
     clearInterval(heartbeat)
     clearInterval(maintenance)
+    automation.close()
     engine.close()
     for (const ws of lastSeen.keys()) ws.terminate()
     wss.close()

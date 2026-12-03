@@ -1,11 +1,12 @@
 import { z } from 'zod'
 import {
-  attachmentSchema, avatarUrlSchema, boardStatusSchema, bookmarkSchema, botModeSchema, botSchema,
+  attachmentSchema, automationRunSchema, automationSchema, avatarUrlSchema, boardStatusSchema, bookmarkSchema, botModeSchema, botSchema,
   bridgeDeviceSchema, bridgeFsListSchema, channelFileSchema, channelSchema, codeFileResponseSchema, codeTreeResponseSchema,
   displayNameSchema, driverSchema, gitCommitResponseSchema, gitDiffResponseSchema, gitStatusResponseSchema,
   idSchema, inviteSchema,
-  localAgentStatusSchema, memberSchema, memorySchema, messageSchema, permissionModeSchema, presenceStatusSchema, providerSchema, providerTypeSchema,
-  reactionSummarySchema, searchHitSchema, sessionInfoSchema, timestampSchema, triggerPolicySchema,
+  localAgentStatusSchema, memberSchema, memorySchema, messageSchema, opsLogEntrySchema, opsOverviewSchema,
+  permissionModeSchema, presenceStatusSchema, providerSchema, providerTypeSchema,
+  reactionSummarySchema, searchHitSchema, sessionInfoSchema, systemVersionSchema, timestampSchema, triggerPolicySchema,
   usernameSchema, userSchema, webhookSchema, workDirSchema, workspaceSchema,
 } from './domain.js'
 
@@ -65,6 +66,7 @@ export const messageFields = {
   thread_root_id: idSchema.nullable().optional(),
   reply_to_id: idSchema.nullable().optional(),
   board_status: boardStatusSchema.nullable().optional(),
+  assignee_bot_id: idSchema.nullable().optional(),
   attachments: z.array(attachmentSchema).max(20).optional(),
 }
 export const hasMessageContent = (value: { content: string; attachments?: unknown[] }) =>
@@ -73,7 +75,8 @@ export const sendMessageSchema = z.object(messageFields).refine(hasMessageConten
 export const messagePatchSchema = z.object({
   content: messageFields.content.optional(),
   board_status: boardStatusSchema.nullable().optional(),
-}).refine(value => value.content !== undefined || value.board_status !== undefined, 'Provide content or board_status')
+  assignee_bot_id: idSchema.nullable().optional(),
+}).refine(value => value.content !== undefined || value.board_status !== undefined || value.assignee_bot_id !== undefined, 'Provide content, board_status or assignee_bot_id')
 export const pageMessagesSchema = z.object({
   before: z.string().regex(ulidPattern).optional(),
   around: z.string().regex(ulidPattern).optional(),
@@ -216,11 +219,28 @@ export const councilSynthesizeSchema = z.object({
 export const forkMessageSchema = z.object({
   note: z.string().trim().max(2000).optional(),
 })
+export const automationCreateSchema = z.object({
+  name: displayNameSchema,
+  kind: z.enum(['cron', 'webhook_rule']),
+  enabled: z.boolean().default(true),
+  channel_id: idSchema,
+  bot_id: idSchema,
+  cron_expr: z.string().trim().max(120).nullable().optional(),
+  timezone: z.string().trim().min(1).max(64).default('Asia/Shanghai'),
+  webhook_id: idSchema.nullable().optional(),
+  match_regex: z.string().trim().max(500).nullable().optional(),
+  prompt_template: z.string().trim().min(1).max(8000),
+  create_thread: z.boolean().default(false),
+})
+export const automationPatchSchema = automationCreateSchema.omit({ kind: true }).partial()
+export const automationListSchema = z.array(automationSchema)
+export const automationRunListSchema = z.array(automationRunSchema)
+export const opsLogListSchema = z.array(opsLogEntrySchema)
 export {
   bridgeFsListSchema, localAgentStatusSchema,
   codeTreeResponseSchema, codeFileResponseSchema,
   gitStatusResponseSchema, gitDiffResponseSchema, gitCommitResponseSchema,
-  memorySchema,
+  memorySchema, automationSchema, automationRunSchema, opsOverviewSchema, systemVersionSchema,
 }
 
 export const apiErrorSchema = z.object({

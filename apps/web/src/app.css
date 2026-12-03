@@ -1026,6 +1026,51 @@ dialog.search-dialog { width: min(600px, calc(100vw - 24px)); max-height: min(74
   display: flex; align-items: center; gap: 6px; padding: 7px 11px; border-top: 1px solid var(--stroke); background: var(--sidebar);
 }
 
+/* Phase 3: Automation Hub, Board Auto-Assign & Ops Monitor */
+.ops-kpi-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px;
+}
+.ops-kpi { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; }
+.ops-kpi small { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); }
+.ops-kpi strong { font-size: 18px; font-weight: 700; color: var(--ink); letter-spacing: -0.01em; }
+.ops-section { display: flex; flex-direction: column; gap: 8px; }
+.ops-section h3 { margin: 0; font-size: 13px; font-weight: 700; color: var(--ink); }
+.ops-metrics-row {
+  display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; padding-top: 6px;
+  border-top: 1px solid var(--stroke); font-size: 12px; color: var(--muted);
+}
+.ops-metrics-row > span { display: inline-flex; align-items: center; gap: 4px; }
+.ops-log-box {
+  max-height: 280px; overflow-y: auto; border: 1px solid var(--stroke); border-radius: 8px;
+  background: var(--code-bg, var(--card)); padding: 6px 8px; font-family: var(--mono); font-size: 12px;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.ops-log-line {
+  display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 8px; align-items: baseline;
+  padding: 3px 4px; border-radius: 4px; color: var(--ink-soft);
+}
+.ops-log-line small { color: var(--dim); white-space: nowrap; font-size: 11px; }
+.ops-log-line.warn { background: color-mix(in srgb, var(--warn, #e3b341) 12%, transparent); color: var(--warn, #e3b341); }
+.ops-log-line.err { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+.ops-runs-box {
+  margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--stroke);
+  display: flex; flex-direction: column; gap: 5px;
+}
+.ops-run-row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center;
+  font-size: 12px; color: var(--muted);
+}
+.cron-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; font-size: 11.5px; color: var(--muted); }
+.board-assign {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 6px; border-radius: 6px; border: 1px solid var(--stroke); background: var(--sidebar);
+  font-size: 11.5px; color: var(--muted);
+}
+.board-assign select {
+  border: none; background: transparent; color: var(--ink); font-size: 11.5px;
+  padding: 0 2px; cursor: pointer; outline: none; max-width: 110px;
+}
+
 @media (max-width: 1180px) and (min-width: 901px) {
   .discord-shell { grid-template-columns: 244px minmax(0, 1fr) 224px; }
   .discord-shell.has-thread { grid-template-columns: 244px minmax(0, 1fr) 310px; }

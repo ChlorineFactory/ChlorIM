@@ -275,11 +275,12 @@ export function createChat(db: Database, publish: (event: ClientDown, channelId?
     const channel = access(channelId, user.id)
     root(channelId, input.thread_root_id)
     const quote = input.reply_to_id ? messageInChannel(channelId, input.reply_to_id) : undefined
-    if (input.board_status != null) validateBoardStatus(channel, input.thread_root_id)
+    if (input.board_status != null || input.assignee_bot_id != null) validateBoardStatus(channel, input.thread_root_id)
     const row = insert({
       channel_id: channelId, thread_root_id: input.thread_root_id ?? null, author_id: user.id,
       content: input.content, reply_to_id: input.reply_to_id ?? null, bot_hop_count: user.kind === 'bot' ? Math.max(botHops, Math.min(MAX_BOT_HOPS, (quote?.bot_hop_count ?? 0) + 1)) : 0,
       board_status: channel.type === 'board' && !input.thread_root_id ? input.board_status ?? 'open' : null,
+      assignee_bot_id: channel.type === 'board' && !input.thread_root_id ? (input.assignee_bot_id ?? null) : null,
       blocks_json: input.attachments?.map(attachment => ({ ...attachment, type: 'attachment' })),
     })
     return { row, message: created(row, clientNonce) }
