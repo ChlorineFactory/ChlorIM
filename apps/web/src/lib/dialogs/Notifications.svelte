@@ -172,7 +172,7 @@
                 <small class="muted" style="display: block;">{formatStamp(sub.created_at)}</small>
               </span>
             </span>
-            <button type="button" class="icon-button danger-on-hover" disabled={pushBusy} onclick={() => void removePushSub(sub.id)} title="移除推送设备">
+            <button type="button" class="icon-button danger-on-hover" disabled={pushBusy} onclick={() => void removePushSub(sub.id)} title="移除推送设备" aria-label="移除推送设备">
               <Trash2 size={14} />
             </button>
           </div>

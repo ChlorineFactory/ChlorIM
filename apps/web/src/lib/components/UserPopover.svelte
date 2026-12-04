@@ -59,7 +59,7 @@
           <span class="dnd-pill"><Moon size={10} /> 免打扰至 {formatStamp(member.dnd_until!)}</span>
         {/if}
       </div>
-      <button type="button" class="icon-button" onclick={close} aria-label="关闭"><X size={14} /></button>
+      <button type="button" class="icon-button" onclick={close} aria-label="关闭" title="关闭"><X size={14} /></button>
     </div>
 
     {#if member.status_text}

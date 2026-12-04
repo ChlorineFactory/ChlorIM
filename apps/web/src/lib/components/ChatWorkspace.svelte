@@ -317,12 +317,12 @@
     openGroupDmPicker={() => { groupDmIds = []; groupDmName = ''; openModal('group-dm') }} />
 
   {#if drawer}
-    <button class="drawer-shade left-shade" type="button" aria-label="收起侧栏" onclick={() => { drawer = false }}></button>
+    <button class="drawer-shade left-shade" type="button" aria-label="收起侧栏" title="收起侧栏" onclick={() => { drawer = false }}></button>
   {/if}
 
   <main class="chat-main" inert={narrow && openRight}>
     <header class="chat-header">
-      <button class="icon-button mobile-only" type="button" aria-label="打开频道列表" onclick={() => { drawer = true }}>
+      <button class="icon-button mobile-only" type="button" aria-label="打开频道列表" title="打开频道列表" onclick={() => { drawer = true }}>
         <MenuIcon size={20} />
       </button>
 
@@ -423,7 +423,7 @@
             {(pinBannerIdx % visiblePins.length) + 1}/{visiblePins.length}
           </button>
         {/if}
-        <button type="button" class="icon-button" title="收起置顶条" onclick={() => { pinBannerDismissed = { ...pinBannerDismissed, [channel.id]: true } }}>
+        <button type="button" class="icon-button" title="收起置顶条" aria-label="收起置顶条" onclick={() => { pinBannerDismissed = { ...pinBannerDismissed, [channel.id]: true } }}>
           <X size={13} />
         </button>
       </div>
@@ -445,7 +445,7 @@
       <div class="recall-banner" role="status">
         <span>已撤回消息</span>
         <button type="button" class="button quiet compact" onclick={restoreRecalled}><RotateCcw size={12} /> 重新编辑</button>
-        <button type="button" class="icon-button" onclick={() => { workspace.recalledDraft = null }}><X size={13} /></button>
+        <button type="button" class="icon-button" onclick={() => { workspace.recalledDraft = null }} title="关闭撤回提示" aria-label="关闭撤回提示"><X size={13} /></button>
       </div>
     {/if}
 

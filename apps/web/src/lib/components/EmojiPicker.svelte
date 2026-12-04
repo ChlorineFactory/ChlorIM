@@ -123,7 +123,7 @@
       <Search size={13} />
       <input type="text" bind:value={query} placeholder="搜索表情…" />
     </div>
-    <button type="button" class="icon-btn" onclick={onClose} aria-label="关闭"><X size={14} /></button>
+    <button type="button" class="icon-btn" onclick={onClose} aria-label="关闭" title="关闭"><X size={14} /></button>
   </div>
 
   <div class="emoji-tabs">
@@ -151,11 +151,11 @@
         <div class="sticker-grid">
           {#each stickers as s (s.id)}
             <div class="sticker-cell">
-              <button type="button" class="sticker-btn" title={s.name} onclick={() => { onSelectSticker?.(s); onClose() }}>
+              <button type="button" class="sticker-btn" title={s.name} aria-label={s.name} onclick={() => { onSelectSticker?.(s); onClose() }}>
                 <img src={s.url} alt={s.name} loading="lazy" />
               </button>
               {#if workspace.user?.is_admin || workspace.user?.id === s.created_by}
-                <button type="button" class="sticker-del" title="删除贴纸" onclick={() => removeSticker(s.id)}><Trash2 size={11} /></button>
+                <button type="button" class="sticker-del" title="删除贴纸" aria-label={`删除贴纸 ${s.name}`} onclick={() => removeSticker(s.id)}><Trash2 size={11} /></button>
               {/if}
             </div>
           {/each}
@@ -165,7 +165,8 @@
   {:else}
     <div class="emoji-grid">
       {#each filteredEmojis as item}
-        <button type="button" class="emoji-cell" onclick={() => { onSelectEmoji(item.e); if (mode === 'reaction') onClose() }}>
+        <button type="button" class="emoji-cell" aria-label={item.e} title={item.e}
+          onclick={() => { onSelectEmoji(item.e); if (mode === 'reaction') onClose() }}>
           {item.e}
         </button>
       {/each}

@@ -173,7 +173,7 @@
         <Plus size={12} /> 新分支
       </button>
     {/if}
-    <button type="button" class="icon-button" title="刷新 Git 状态" disabled={loading} onclick={() => void refresh(true)}>
+    <button type="button" class="icon-button" title="刷新 Git 状态" aria-label="刷新 Git 状态" disabled={loading} onclick={() => void refresh(true)}>
       <RefreshCw size={13} />
     </button>
   </div>
@@ -210,7 +210,7 @@
                 <span class="truncate">{f.path}</span>
               </button>
               {#if isAdmin}
-                <button type="button" class="icon-button" title="取消暂存" disabled={busy} onclick={() => void toggleStage(f, true)}>
+                <button type="button" class="icon-button" title="取消暂存" aria-label="取消暂存" disabled={busy} onclick={() => void toggleStage(f, true)}>
                   <Minus size={12} />
                 </button>
               {/if}
@@ -232,10 +232,10 @@
                 <span class="truncate">{f.path}</span>
               </button>
               {#if isAdmin}
-                <button type="button" class="icon-button" title="暂存" disabled={busy} onclick={() => void toggleStage(f, false)}>
+                <button type="button" class="icon-button" title="暂存" aria-label="暂存" disabled={busy} onclick={() => void toggleStage(f, false)}>
                   <Plus size={12} />
                 </button>
-                <button type="button" class="icon-button danger-on-hover" title="丢弃改动" disabled={busy} onclick={() => void discard(f)}>
+                <button type="button" class="icon-button danger-on-hover" title="丢弃改动" aria-label="丢弃改动" disabled={busy} onclick={() => void discard(f)}>
                   <RotateCcw size={12} />
                 </button>
               {/if}

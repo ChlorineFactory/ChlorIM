@@ -201,10 +201,10 @@
               <button type="button" class="button quiet compact" disabled={busy} onclick={() => void sendTest(item)} title="发送测试消息">
                 <Send size={12} /> 测试
               </button>
-              <button type="button" class="icon-button" disabled={busy} onclick={() => void toggle(item)} title={item.enabled ? '暂停' : '启用'}>
+              <button type="button" class="icon-button" disabled={busy} onclick={() => void toggle(item)} title={item.enabled ? '暂停' : '启用'} aria-label={item.enabled ? '暂停' : '启用'}>
                 {#if item.enabled}<Pause size={14} />{:else}<Play size={14} />{/if}
               </button>
-              <button type="button" class="icon-button danger-on-hover" disabled={busy} onclick={() => void removeItem(item)} title="删除桥接">
+              <button type="button" class="icon-button danger-on-hover" disabled={busy} onclick={() => void removeItem(item)} title="删除桥接" aria-label="删除桥接">
                 <Trash2 size={14} />
               </button>
             </div>

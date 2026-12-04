@@ -199,7 +199,7 @@
                     value={tagDrafts[note.id] ?? ''}
                     oninput={(e) => { tagDrafts = { ...tagDrafts, [note.id]: e.currentTarget.value } }}
                   />
-                  <button type="submit" class="icon-button" aria-label="添加标签"><Plus size={12} /></button>
+                  <button type="submit" class="icon-button" aria-label="添加标签" title="添加标签"><Plus size={12} /></button>
                 </form>
 
                 <footer class="board-card-foot">
@@ -210,7 +210,7 @@
                         <span>{item.emoji}</span><small>{item.count}</small>
                       </button>
                     {/each}
-                    <button type="button" class="reaction-pill add-react" title="点赞"
+                    <button type="button" class="reaction-pill add-react" title="点赞" aria-label="点赞"
                       onclick={() => void workspace.react(note.id, '👍').catch(e => workspace.report(e))}>
                       <SmilePlus size={12} />
                     </button>

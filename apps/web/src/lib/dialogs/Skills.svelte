@@ -171,7 +171,7 @@
               </span>
             </div>
             {#if workspace.user?.is_admin || workspace.user?.id === item.created_by}
-              <button type="button" class="icon-button danger-on-hover" disabled={busy} onclick={() => void removeItem(item)} title="删除 Skill">
+              <button type="button" class="icon-button danger-on-hover" disabled={busy} onclick={() => void removeItem(item)} title="删除 Skill" aria-label="删除 Skill">
                 <Trash2 size={14} />
               </button>
             {/if}

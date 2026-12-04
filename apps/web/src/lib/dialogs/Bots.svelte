@@ -170,10 +170,10 @@
       <p>请立刻复制保存{credentials.isHermes ? '配置命令' : '连接命令'}或 Token（关闭后不可再查看，只可轮换重签）。</p>
       <div class="secret-row">
         <code>{reveal ? credentials.bot_token : 'chior_bot_••••••••••••••••••••••••'}</code>
-        <button type="button" class="icon-button" aria-label={reveal ? '隐藏 Token' : '显示 Token'} onclick={() => { reveal = !reveal }}>
+        <button type="button" class="icon-button" aria-label={reveal ? '隐藏 Token' : '显示 Token'} title={reveal ? '隐藏 Token' : '显示 Token'} onclick={() => { reveal = !reveal }}>
           {#if reveal}<EyeOff size={15} />{:else}<Eye size={15} />{/if}
         </button>
-        <button type="button" class="icon-button" aria-label="复制 Token" onclick={() => void copy(credentials!.bot_token, 'Token')}>
+        <button type="button" class="icon-button" aria-label="复制 Token" title="复制 Token" onclick={() => void copy(credentials!.bot_token, 'Token')}>
           <Copy size={15} />
         </button>
       </div>
@@ -235,7 +235,7 @@
                 <KeyRound size={13} /> 轮换 Token
               </button>
             {/if}
-            <button type="button" class="icon-button danger-on-hover" disabled={busy} aria-label={'移除 ' + bot.user.display_name}
+            <button type="button" class="icon-button danger-on-hover" disabled={busy} aria-label={'移除 ' + bot.user.display_name} title={'移除 ' + bot.user.display_name}
               onclick={() => void deleteBot(bot)}><Trash2 size={15} /></button>
           </div>
         {/if}

@@ -184,7 +184,7 @@
             </optgroup>
           {/if}
         </select>
-        <button type="button" class="icon-button" disabled={busy || !addValue} onclick={() => void addTarget()} title="添加">
+        <button type="button" class="icon-button" disabled={busy || !addValue} onclick={() => void addTarget()} title="添加" aria-label="添加">
           <Plus size={14} />
         </button>
       </div>
@@ -221,11 +221,11 @@
             </div>
             <div class="tristate-group" role="group" aria-label={item.label}>
               <button type="button" class:active={st === 'deny'} class="ts-deny" disabled={busy}
-                title="显式拒绝" onclick={() => void setState(item.key, 'deny')}><X size={13} /></button>
+                title="显式拒绝" aria-label={`显式拒绝${item.label}`} onclick={() => void setState(item.key, 'deny')}><X size={13} /></button>
               <button type="button" class:active={st === 'inherit'} class="ts-inherit" disabled={busy}
-                title="继承默认" onclick={() => void setState(item.key, 'inherit')}><Minus size={13} /></button>
+                title="继承默认" aria-label={`继承${item.label}的默认权限`} onclick={() => void setState(item.key, 'inherit')}><Minus size={13} /></button>
               <button type="button" class:active={st === 'allow'} class="ts-allow" disabled={busy}
-                title="显式允许" onclick={() => void setState(item.key, 'allow')}><Check size={13} /></button>
+                title="显式允许" aria-label={`显式允许${item.label}`} onclick={() => void setState(item.key, 'allow')}><Check size={13} /></button>
             </div>
           </div>
         {/each}

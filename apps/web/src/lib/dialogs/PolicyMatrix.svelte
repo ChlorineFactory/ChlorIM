@@ -143,7 +143,7 @@
             {#if rule.description}<small class="muted">{rule.description}</small>{/if}
           </div>
           {#if isAdmin}
-            <button type="button" class="icon-button danger-on-hover" disabled={busy} onclick={() => void removePolicy(rule.id)} title="删除规则">
+            <button type="button" class="icon-button danger-on-hover" disabled={busy} onclick={() => void removePolicy(rule.id)} title="删除规则" aria-label="删除规则">
               <Trash2 size={14} />
             </button>
           {/if}

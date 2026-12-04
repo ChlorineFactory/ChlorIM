@@ -99,7 +99,7 @@
     <button type="button" class="button primary compact" onclick={() => { creating = !creating }}>
       <Plus size={12} /> {creating ? '收起' : '新增记忆'}
     </button>
-    <button type="button" class="icon-button" title="刷新" disabled={loading} onclick={() => void refresh()}>
+    <button type="button" class="icon-button" title="刷新" aria-label="刷新" disabled={loading} onclick={() => void refresh()}>
       <RefreshCw size={13} />
     </button>
   </div>
@@ -147,15 +147,15 @@
           {/if}
           <div class="drawer-card-actions">
             <small class="push-right">{item.author_name} · {formatStamp(item.updated_at)}</small>
-            <button type="button" class="icon-button" title="引用到输入框"
+            <button type="button" class="icon-button" title="引用到输入框" aria-label="引用到输入框"
               onclick={() => { workspace.appendDraft(channel.id, workspace.threadId, `参考项目记忆「${item.title}」：\n${item.content}\n`); workspace.toast('已引用记忆', 'success') }}>
               <Quote size={13} />
             </button>
-            <button type="button" class="icon-button" title={item.pinned ? '取消自动注入' : '开启自动注入'} disabled={busy}
+            <button type="button" class="icon-button" title={item.pinned ? '取消自动注入' : '开启自动注入'} aria-label={item.pinned ? '取消自动注入' : '开启自动注入'} disabled={busy}
               onclick={() => void togglePin(item)}>
               {#if item.pinned}<PinOff size={13} />{:else}<Pin size={13} />{/if}
             </button>
-            <button type="button" class="icon-button danger-on-hover" title="删除记忆" disabled={busy}
+            <button type="button" class="icon-button danger-on-hover" title="删除记忆" aria-label="删除记忆" disabled={busy}
               onclick={() => void removeItem(item)}>
               <Trash2 size={13} />
             </button>

@@ -52,23 +52,24 @@
         <span>{formatSize(file.size)}{images.length > 1 ? ` · ${current + 1} / ${images.length}` : ''}</span>
       </div>
       <div class="lightbox-actions">
-        <button type="button" class="icon-btn" title={zoomed ? '还原' : '放大'} onclick={() => zoomed = !zoomed}>
+        <button type="button" class="icon-btn" title={zoomed ? '还原' : '放大'} aria-label={zoomed ? '还原' : '放大'} onclick={() => zoomed = !zoomed}>
           {#if zoomed}<ZoomOut size={16} />{:else}<ZoomIn size={16} />{/if}
         </button>
-        <a href={file.url} download={file.name} class="icon-btn" title="下载原图"><Download size={16} /></a>
-        <button type="button" class="icon-btn" title="关闭" onclick={onClose}><X size={18} /></button>
+        <a href={file.url} download={file.name} class="icon-btn" title="下载原图" aria-label="下载原图"><Download size={16} /></a>
+        <button type="button" class="icon-btn" title="关闭" aria-label="关闭" onclick={onClose}><X size={18} /></button>
       </div>
     </div>
 
     <div class="lightbox-stage">
       {#if images.length > 1}
-        <button type="button" class="lightbox-nav prev" onclick={prev} aria-label="上一张"><ChevronLeft size={24} /></button>
+        <button type="button" class="lightbox-nav prev" onclick={prev} aria-label="上一张" title="上一张"><ChevronLeft size={24} /></button>
       {/if}
-      <button type="button" class="avatar-trigger" onclick={() => zoomed = !zoomed} aria-label={zoomed ? '缩小图片' : '放大图片'}>
+      <button type="button" class="avatar-trigger" onclick={() => zoomed = !zoomed}
+        aria-label={zoomed ? '缩小图片' : '放大图片'} title={zoomed ? '缩小图片' : '放大图片'}>
         <img src={file.url} alt={file.name} class:zoomed />
       </button>
       {#if images.length > 1}
-        <button type="button" class="lightbox-nav next" onclick={next} aria-label="下一张"><ChevronRight size={24} /></button>
+        <button type="button" class="lightbox-nav next" onclick={next} aria-label="下一张" title="下一张"><ChevronRight size={24} /></button>
       {/if}
     </div>
   </div>

@@ -255,13 +255,13 @@
               <button type="button" class="button quiet compact" disabled={busy} onclick={() => void runNow(item)} title="立即执行一次">
                 <Zap size={12} /> 立即运行
               </button>
-              <button type="button" class="icon-button" disabled={busy} onclick={() => void toggleEnabled(item)} title={item.enabled ? '暂停' : '启用'}>
+              <button type="button" class="icon-button" disabled={busy} onclick={() => void toggleEnabled(item)} title={item.enabled ? '暂停' : '启用'} aria-label={item.enabled ? '暂停' : '启用'}>
                 {#if item.enabled}<Pause size={14} />{:else}<Play size={14} />{/if}
               </button>
-              <button type="button" class="icon-button" onclick={() => void toggleHistory(item.id)} title="执行记录">
+              <button type="button" class="icon-button" onclick={() => void toggleHistory(item.id)} title="执行记录" aria-label="执行记录">
                 <History size={14} />
               </button>
-              <button type="button" class="icon-button danger-on-hover" disabled={busy} onclick={() => void removeItem(item)} title="删除">
+              <button type="button" class="icon-button danger-on-hover" disabled={busy} onclick={() => void removeItem(item)} title="删除" aria-label="删除">
                 <Trash2 size={14} />
               </button>
             </div>

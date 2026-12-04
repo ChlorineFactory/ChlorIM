@@ -412,7 +412,7 @@
         <h3>一次性 Incoming Webhook URL</h3>
         <div class="secret-row">
           <code>{fullUrl}</code>
-          <button type="button" class="icon-button" aria-label="复制 Webhook URL"
+          <button type="button" class="icon-button" aria-label="复制 Webhook URL" title="复制 Webhook URL"
             onclick={() => void copyText(fullUrl).then(() => workspace.toast('URL 已复制', 'success'))}>
             <Copy size={15} />
           </button>
@@ -426,7 +426,7 @@
         <article class="manage-card">
           <div class="manage-card-top">
             <strong>{hook.name}</strong>
-            <button type="button" class="icon-button danger-on-hover" title="撤销" disabled={busy}
+            <button type="button" class="icon-button danger-on-hover" title="撤销" aria-label="撤销" disabled={busy}
               onclick={() => void removeWebhook(hook)}><Trash2 size={15} /></button>
           </div>
         </article>

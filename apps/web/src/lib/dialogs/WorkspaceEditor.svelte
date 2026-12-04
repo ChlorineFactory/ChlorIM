@@ -303,7 +303,7 @@
               <button type="button" class="button primary compact" disabled={toolBusy || !newFolderName.trim()} onclick={() => void createNewFolder()}>
                 {#if toolBusy}<span class="spinner"></span>{:else}创建{/if}
               </button>
-              <button type="button" class="icon-button" aria-label="取消" onclick={() => { activeTool = 'none'; toolError = '' }}>
+              <button type="button" class="icon-button" aria-label="取消" title="取消" onclick={() => { activeTool = 'none'; toolError = '' }}>
                 <X size={14} />
               </button>
             </div>
@@ -321,7 +321,7 @@
               <button type="button" class="button primary compact" disabled={toolBusy || !cloneRepo.trim()} onclick={() => void runClone()}>
                 {#if toolBusy}<span class="spinner"></span> 克隆中…{:else}开始 Clone{/if}
               </button>
-              <button type="button" class="icon-button" aria-label="取消" disabled={toolBusy} onclick={() => { activeTool = 'none'; toolError = '' }}>
+              <button type="button" class="icon-button" aria-label="取消" title="取消" disabled={toolBusy} onclick={() => { activeTool = 'none'; toolError = '' }}>
                 <X size={14} />
               </button>
             </div>

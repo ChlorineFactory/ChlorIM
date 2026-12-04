@@ -119,7 +119,7 @@
         <ArrowLeft size={13} /> 返回
       </button>
       <span class="wb-path truncate" title={file.rel_path}>{file.rel_path}</span>
-      <button type="button" class="icon-button" title="复制相对路径"
+      <button type="button" class="icon-button" title="复制相对路径" aria-label="复制相对路径"
         onclick={() => void copyText(file!.rel_path).then(() => workspace.toast('已复制路径', 'success'))}>
         <Copy size={13} />
       </button>
@@ -164,7 +164,7 @@
       <span class="wb-path truncate" title={tree?.path || channel.effective_work_dir || ''}>
         <Code2 size={12} /> {tree?.rel_path || '/'}
       </span>
-      <button type="button" class="icon-button" title="刷新目录" disabled={loading} onclick={() => void loadTree(tree?.rel_path ?? '')}>
+      <button type="button" class="icon-button" title="刷新目录" aria-label="刷新目录" disabled={loading} onclick={() => void loadTree(tree?.rel_path ?? '')}>
         <RefreshCw size={13} />
       </button>
     </div>

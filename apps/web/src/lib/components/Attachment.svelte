@@ -7,7 +7,7 @@
 </script>
 
 {#if imageMime(file.mime)}
-  <button class="image-attachment" type="button" title={file.name} onclick={() => preview(file)}>
+  <button class="image-attachment" type="button" title={file.name} aria-label={file.name} onclick={() => preview(file)}>
     <img src={file.url} alt={file.name} loading="lazy" />
   </button>
 {:else if audioMime(file.mime)}

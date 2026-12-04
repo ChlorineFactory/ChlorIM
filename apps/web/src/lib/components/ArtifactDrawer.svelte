@@ -49,10 +49,10 @@
       <span class="wb-path">Live Artifacts 画布</span>
     {/if}
     {#if selected}
-      <button type="button" class="icon-button" class:active-icon={mode === 'preview'} title="预览" onclick={() => { mode = 'preview' }}>
+      <button type="button" class="icon-button" class:active-icon={mode === 'preview'} title="预览" aria-label="预览" onclick={() => { mode = 'preview' }}>
         <Eye size={14} />
       </button>
-      <button type="button" class="icon-button" class:active-icon={mode === 'code'} title="源码" onclick={() => { mode = 'code' }}>
+      <button type="button" class="icon-button" class:active-icon={mode === 'code'} title="源码" aria-label="源码" onclick={() => { mode = 'code' }}>
         <Code2 size={14} />
       </button>
     {/if}

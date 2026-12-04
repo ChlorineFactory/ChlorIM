@@ -58,7 +58,7 @@
   <form class="modal-card poll-modal" onsubmit={submit}>
     <header class="modal-header">
       <h2><BarChart3 size={17} /> 发起频道投票</h2>
-      <button type="button" class="icon-button" onclick={close} aria-label="关闭"><X size={16} /></button>
+      <button type="button" class="icon-button" onclick={close} aria-label="关闭" title="关闭"><X size={16} /></button>
     </header>
 
     <div class="modal-body">
@@ -75,7 +75,7 @@
               <input type="text" value={opt} placeholder={`选项 ${i + 1}`} maxlength={160}
                 oninput={(e) => { options = options.map((v, idx) => idx === i ? e.currentTarget.value : v) }} />
               {#if options.length > 2}
-                <button type="button" class="icon-button" onclick={() => removeOption(i)} aria-label="删除选项"><Trash2 size={14} /></button>
+                <button type="button" class="icon-button" onclick={() => removeOption(i)} aria-label="删除选项" title="删除选项"><Trash2 size={14} /></button>
               {/if}
             </div>
           {/each}

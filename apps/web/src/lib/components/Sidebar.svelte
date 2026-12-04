@@ -163,7 +163,7 @@
       onclick={() => { close(); openNewFolder() }}>
       <FolderPlus size={16} />
     </button>
-    <button type="button" class="icon-button mobile-only" aria-label="收起侧栏" onclick={close}><X size={17} /></button>
+    <button type="button" class="icon-button mobile-only" aria-label="收起侧栏" title="收起侧栏" onclick={close}><X size={17} /></button>
   </header>
 
   <div class="sidebar-search">

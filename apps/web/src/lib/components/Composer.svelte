@@ -292,7 +292,7 @@
   {#if error}
     <div class="form-error composer-error" role="alert">
       <span>{error}</span>
-      <button class="icon-button" aria-label="关闭提示" onclick={() => { error = '' }}><X size={14} /></button>
+      <button class="icon-button" aria-label="关闭提示" title="关闭提示" onclick={() => { error = '' }}><X size={14} /></button>
     </div>
   {/if}
 
@@ -337,7 +337,7 @@
       <div class="composer-reply">
         <Quote size={13} />
         <span>回复 <strong>{reply.webhook_name ?? reply.author.display_name}</strong>：{reply.content.slice(0, 80) || '[附件]'}</span>
-        <button type="button" class="icon-button" aria-label="取消引用" onclick={() => workspace.setReply(channel, thread, null)}>
+        <button type="button" class="icon-button" aria-label="取消引用" title="取消引用" onclick={() => workspace.setReply(channel, thread, null)}>
           <X size={14} />
         </button>
       </div>
@@ -348,7 +348,7 @@
           <span class="draft-code-pill">
             <Code2 size={12} />
             <span>{cq.rel_path}#L{cq.start_line}{cq.end_line > cq.start_line ? `-L${cq.end_line}` : ''}</span>
-            <button type="button" class="icon-button" aria-label="移除代码引用" onclick={() => {
+            <button type="button" class="icon-button" aria-label="移除代码引用" title="移除代码引用" onclick={() => {
               workspace.drafts.set(key, { ...draft, codeQuotes: codeQuotes.filter((_, i) => i !== idx) })
             }}><X size={12} /></button>
           </span>
@@ -365,7 +365,7 @@
       <div class="composer-popover schedule-popover" role="dialog" aria-label="定时发送">
         <div class="schedule-head">
           <strong><CalendarClock size={14} /> 定时发送</strong>
-          <button type="button" class="icon-button" onclick={() => { scheduleOpen = false }}><X size={14} /></button>
+          <button type="button" class="icon-button" onclick={() => { scheduleOpen = false }} title="关闭定时发送" aria-label="关闭定时发送"><X size={14} /></button>
         </div>
         <div class="schedule-presets">
           <button type="button" class="btn-secondary btn-xs" disabled={scheduleBusy} onclick={() => void submitSchedule(Date.now() + 10 * 60_000)}>10 分钟后</button>
@@ -385,7 +385,7 @@
             {#each scheduledList as item (item.id)}
               <div class="schedule-item">
                 <span><strong>{formatStamp(item.send_at)}</strong> · {item.content.slice(0, 40)}</span>
-                <button type="button" class="icon-button" title="取消定时" onclick={() => void cancelScheduled(item.id)}><Trash2 size={12} /></button>
+                <button type="button" class="icon-button" title="取消定时" aria-label="取消定时" onclick={() => void cancelScheduled(item.id)}><Trash2 size={12} /></button>
               </div>
             {/each}
           </div>
@@ -397,10 +397,10 @@
         {#each draft.attachments as file, index (file.url)}
           <span class="draft-file">
             {#if imageMime(file.mime)}
-              <button type="button" title={file.name} onclick={() => preview(file)}><img src={file.url} alt={file.name} /></button>
+              <button type="button" title={file.name} aria-label={file.name} onclick={() => preview(file)}><img src={file.url} alt={file.name} /></button>
             {/if}
             <span><strong title={file.name}>{file.name}</strong><small>{formatSize(file.size)}</small></span>
-            <button class="icon-button" type="button" aria-label={'移除 ' + file.name} onclick={() => {
+            <button class="icon-button" type="button" aria-label={'移除 ' + file.name} title={'移除 ' + file.name} onclick={() => {
               workspace.drafts.set(key, { ...draft, attachments: draft.attachments.filter((_, position) => position !== index) })
             }}><X size={14} /></button>
           </span>

@@ -47,7 +47,7 @@
   <div class="preset-grid" role="group" aria-label="内置头像预设">
     {#each AVATAR_PRESETS as item (item.id)}
       <button type="button" class="preset-chip" class:selected={value === item.id}
-        title={item.label} style:background={item.bg} onclick={() => { value = item.id }}>
+        title={item.label} aria-label={item.label} style:background={item.bg} onclick={() => { value = item.id }}>
         {item.glyph}
       </button>
     {/each}

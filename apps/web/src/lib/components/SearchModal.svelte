@@ -150,7 +150,7 @@
     <Search size={18} />
     <input bind:this={input} bind:value={query} oninput={onInput}
       placeholder={tab === 'jump' ? '输入频道、成员或消息关键词…' : '搜索聊天记录、代码片段或附件…'} />
-    <button type="button" class="icon-button" aria-label="关闭搜索" onclick={close}><X size={18} /></button>
+    <button type="button" class="icon-button" aria-label="关闭搜索" title="关闭搜索" onclick={close}><X size={18} /></button>
   </div>
 
   <div class="search-bar">

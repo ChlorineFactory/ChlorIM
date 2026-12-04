@@ -165,10 +165,10 @@
     <button type="button" class="button quiet compact" disabled={connState !== 'connected'} onclick={() => sendInput('\x03')} title="发送 Ctrl+C">
       <Ban size={12} /> Ctrl+C
     </button>
-    <button type="button" class="icon-button" onclick={() => { rawOutput = '' }} title="清屏">
+    <button type="button" class="icon-button" onclick={() => { rawOutput = '' }} title="清屏" aria-label="清屏">
       <Trash2 size={13} />
     </button>
-    <button type="button" class="icon-button" onclick={connect} title="重新连接">
+    <button type="button" class="icon-button" onclick={connect} title="重新连接" aria-label="重新连接">
       <RefreshCw size={13} />
     </button>
   </div>

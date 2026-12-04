@@ -65,7 +65,7 @@
     <button type="button" class:active={filter === 'tasks'} onclick={() => { filter = 'tasks' }}>我的任务</button>
     <button type="button" class:active={filter === 'reminders'} onclick={() => { filter = 'reminders' }}>闹钟</button>
     {#if workspace.unreadInboxCount > 0 && filter !== 'tasks' && filter !== 'reminders'}
-      <button type="button" class="icon-button" style="margin-left: auto;" title="全部标为已读"
+      <button type="button" class="icon-button" style="margin-left: auto;" title="全部标为已读" aria-label="全部标为已读"
         onclick={() => void workspace.markAllInboxItemsRead()}>
         <CheckCheck size={14} />
       </button>
@@ -111,7 +111,7 @@
               </div>
               <p class="inbox-excerpt">{rem.note ? `${rem.note} · ` : ''}{rem.excerpt}</p>
             </button>
-            <button type="button" class="icon-button" title="取消提醒" onclick={() => void cancelReminder(rem.id)}>
+            <button type="button" class="icon-button" title="取消提醒" aria-label="取消提醒" onclick={() => void cancelReminder(rem.id)}>
               <Trash2 size={13} />
             </button>
           </div>

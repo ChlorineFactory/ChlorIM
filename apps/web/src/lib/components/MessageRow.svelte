@@ -270,7 +270,8 @@
   {/if}
   <div class="message-gutter">
     {#if !group}
-      <button type="button" class="avatar-trigger" onclick={(e) => { if (!isWebhook) workspace.openUserPopover(author.id, e) }}>
+      <button type="button" class="avatar-trigger" title={displayName} aria-label={displayName}
+        onclick={(e) => { if (!isWebhook) workspace.openUserPopover(author.id, e) }}>
         <Avatar user={author} size={34} />
       </button>
     {:else}
@@ -417,7 +418,7 @@
         <div class="edit-history-box">
           <div class="edit-history-head">
             <strong>编辑历史</strong>
-            <button type="button" class="icon-button" onclick={() => { editsOpen = false }}><X size={13} /></button>
+            <button type="button" class="icon-button" onclick={() => { editsOpen = false }} title="关闭编辑历史" aria-label="关闭编辑历史"><X size={13} /></button>
           </div>
           {#if editsLoading}
             <p class="hint-text">加载中…</p>
@@ -516,7 +517,7 @@
       <div class="image-grid" class:single={imageAttachments.length === 1} class:two={imageAttachments.length === 2}
         class:four={imageAttachments.length === 4} class:multi={imageAttachments.length >= 3 && imageAttachments.length !== 4}>
         {#each imageAttachments as img, idx (img.url)}
-          <button type="button" class="image-grid-cell" title={img.name}
+          <button type="button" class="image-grid-cell" title={img.name} aria-label={img.name}
             onclick={() => workspace.openLightbox(imageAttachments, idx)}>
             <img src={img.url} alt={img.name} loading="lazy" />
           </button>
@@ -576,7 +577,7 @@
             <small>{item.count}</small>
           </button>
         {/each}
-        <button type="button" class="reaction-pill add-react" aria-label="添加表情回应" onclick={() => { emojiOpen = !emojiOpen }}>
+        <button type="button" class="reaction-pill add-react" title="添加表情回应" aria-label="添加表情回应" onclick={() => { emojiOpen = !emojiOpen }}>
           <SmilePlus size={13} />
         </button>
       </div>

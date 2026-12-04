@@ -208,7 +208,7 @@
               <button type="button" class="button quiet compact" class:primary={tab === 'members'} onclick={() => void pickTab('members')}>
                 <Users size={12} /> 成员 ({selected.member_count})
               </button>
-              <button type="button" class="icon-button danger-on-hover" disabled={busy} onclick={() => void removeRole(selected)} title="删除角色">
+              <button type="button" class="icon-button danger-on-hover" disabled={busy} onclick={() => void removeRole(selected)} title="删除角色" aria-label="删除角色">
                 <Trash2 size={14} />
               </button>
             {/if}
@@ -223,7 +223,7 @@
                 <div class="row-between" style="gap: 4px;">
                   {#each SWATCHES as c}
                     <button type="button" class="swatch-btn" class:picked={editColor === c} style={`background:${c}`}
-                      aria-label={c} onclick={() => { editColor = c }}></button>
+                      aria-label={`角色颜色 ${c}`} title={`角色颜色 ${c}`} onclick={() => { editColor = c }}></button>
                   {/each}
                   <button type="button" class="button quiet compact" onclick={() => { editColor = '' }}>默认</button>
                 </div>
