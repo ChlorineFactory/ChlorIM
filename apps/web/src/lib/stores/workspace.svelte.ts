@@ -22,7 +22,8 @@ import {
 
 export const scopeKey = (channel: string, thread?: string | null) => thread ? `${channel}/${thread}` : channel
 
-export type RightPanelMode = 'members' | 'thread' | 'pins' | 'files' | 'bookmarks' | 'code' | 'git' | 'terminal' | 'memory' | 'artifacts' | 'inbox'
+const RIGHT_PANEL_MODES = ['members', 'pins', 'files', 'bookmarks', 'code', 'git', 'terminal', 'memory', 'artifacts', 'inbox'] as const
+export type RightPanelMode = typeof RIGHT_PANEL_MODES[number] | 'thread'
 type SettingsIntent = { channelId?: string; subTab?: string }
 
 type Feed = {
@@ -71,6 +72,8 @@ export class Workspace {
   activeId = $state('')
   threadId = $state<string | null>(null)
   rightMode = $state<RightPanelMode>('members')
+  rightOpen = $state(true)
+  rightMobileOpen = $state(false)
   connection = $state<'connecting' | 'connected' | 'reconnecting'>('connecting')
   theme = $state<'dark' | 'light'>('dark')
   chatLayout = $state<'stream' | 'bubble'>('stream')
@@ -167,6 +170,8 @@ export class Workspace {
   private toastSeq = 0
   private settingsDrafts = new Set<symbol>()
   private confirmingSettingsLeave = false
+  private pinsRequest = 0
+  private filesRequest = 0
 
   /** persist=false 用于"跟随系统"解析结果：仅生效，不写回用户选择。 */
   setTheme(theme: 'dark' | 'light', persist = true) {
@@ -520,6 +525,8 @@ export class Workspace {
     this.activeId = ''
     this.threadId = null
     this.rightMode = 'members'
+    this.rightOpen = true
+    this.rightMobileOpen = false
     this.clearSettings()
     this.searchOpen = false
     this.user = null
@@ -923,19 +930,33 @@ export class Workspace {
     }
   }
 
-  select(id: string) {
+  private activateChannel(id: string) {
     if (id === this.activeId) return
     this.activeId = id
     this.threadId = null
+    this.codeJumpTarget = null
+    this.activeArtifactId = null
     this.pins = []
     this.files = []
-    const target = this.channels.find(channel => channel.id === id)
-    if (this.rightMode === 'thread' || this.rightMode === 'pins' || this.rightMode === 'files'
-      || ((this.rightMode === 'code' || this.rightMode === 'git' || this.rightMode === 'terminal') && !target?.effective_work_dir)) {
-      this.rightMode = 'members'
-    }
+    this.rightMode = 'members'
+    this.rightMobileOpen = false
+    this.pinsLoading = false
+    this.filesLoading = false
+    if (!id) return
+    let saved: string | null = null
+    try { saved = localStorage.getItem(`chior-right-mode:${id}`) } catch { /* Optional */ }
+    const restore = RIGHT_PANEL_MODES.find(mode => mode === saved)
+    if (restore) this.openRightPanel(restore)
+    void this.loadMembers(id)
+    void this.loadReads(id)
+    if (restore !== 'pins') void this.refreshPins(id)
+  }
+
+  select(id: string) {
+    if (id === this.activeId) return
+    this.activateChannel(id)
     if (!id) { this.pruneMemory(); return }
-    const hadUnread = target?.unread_count ?? 0
+    const hadUnread = this.active?.unread_count ?? 0
     this.ensureFeed(id)
     this.pruneMemory()
     void this.loadFeed(id, null, 'sync').then(() => {
@@ -948,9 +969,6 @@ export class Workspace {
         this.unreadStartId[id] = null
       }
     })
-    void this.loadMembers(id)
-    void this.loadReads(id)
-    void this.refreshPins(id)
   }
 
   setChannel(channel: Channel) {
@@ -985,20 +1003,47 @@ export class Workspace {
   openThread(id: string) {
     if (!this.activeId) return
     this.threadId = id
-    this.rightMode = 'thread'
+    this.openRightPanel('thread')
     this.ensureFeed(this.activeId, id)
     void this.loadFeed(this.activeId, id, 'sync')
     if (!this.findMessage(id)) void this.loadDetail(id)
   }
 
   closeThread() {
+    if (this.rightMode === 'thread') this.closeRightPanel()
+    else this.threadId = null
+  }
+
+  canOpenRightPanel(mode: RightPanelMode) {
+    const channel = this.active
+    if (!channel) return false
+    if (mode === 'thread') return Boolean(this.threadId)
+    if (mode === 'code' || mode === 'git' || mode === 'terminal') {
+      if (!channel.effective_work_dir || !this.hasPerm('use_workbench', channel)) return false
+      if (mode === 'terminal') {
+        const folder = this.workspaces.find(group => group.id === channel.workspace_id)
+        return !folder?.host_bot_id && this.hasPerm('use_terminal', channel)
+      }
+    }
+    return true
+  }
+
+  closeRightPanel() {
     this.threadId = null
     if (this.rightMode === 'thread') this.rightMode = 'members'
+    this.rightOpen = false
+    this.rightMobileOpen = false
   }
 
   openRightPanel(mode: RightPanelMode) {
+    if (!this.canOpenRightPanel(mode)) return
     if (mode !== 'thread') this.threadId = null
     this.rightMode = mode
+    this.rightOpen = true
+    this.rightMobileOpen = true
+    if (mode !== 'thread') {
+      try { localStorage.setItem(`chior-right-mode:${this.activeId}`, mode) } catch { /* Optional */ }
+    }
     if (mode === 'pins' && this.activeId) void this.refreshPins(this.activeId)
     if (mode === 'files' && this.activeId) void this.refreshFiles(this.activeId)
     if (mode === 'bookmarks') void this.refreshBookmarks()
@@ -1007,8 +1052,7 @@ export class Workspace {
 
   openArtifact(artifactId?: string) {
     if (artifactId) this.activeArtifactId = artifactId
-    this.threadId = null
-    this.rightMode = 'artifacts'
+    this.openRightPanel('artifacts')
   }
 
   async forkFromMessage(messageId: string, note?: string) {
@@ -1020,28 +1064,41 @@ export class Workspace {
   }
 
   async refreshPins(channelId: string) {
+    const request = ++this.pinsRequest
     this.pinsLoading = true
-    try { this.pins = await listPins(channelId) }
-    catch (error) { this.report(error) }
-    finally { this.pinsLoading = false }
+    try {
+      const pins = await listPins(channelId)
+      if (request === this.pinsRequest && channelId === this.activeId) this.pins = pins
+    } catch (error) {
+      if (request === this.pinsRequest && channelId === this.activeId) this.report(error)
+    } finally {
+      if (request === this.pinsRequest && channelId === this.activeId) this.pinsLoading = false
+    }
   }
 
   async pinMessage(channelId: string, messageId: string) {
-    this.pins = await addPin(channelId, messageId)
+    const pins = await addPin(channelId, messageId)
+    if (this.activeId === channelId) this.pins = pins
     this.toast('已置顶消息', 'success')
   }
 
   async unpinMessage(channelId: string, messageId: string) {
     await removePin(channelId, messageId)
-    this.pins = this.pins.filter(item => item.id !== messageId)
+    if (this.activeId === channelId) this.pins = this.pins.filter(item => item.id !== messageId)
     this.toast('已取消置顶', 'info')
   }
 
   async refreshFiles(channelId: string) {
+    const request = ++this.filesRequest
     this.filesLoading = true
-    try { this.files = await listChannelFiles(channelId) }
-    catch (error) { this.report(error) }
-    finally { this.filesLoading = false }
+    try {
+      const files = await listChannelFiles(channelId)
+      if (request === this.filesRequest && channelId === this.activeId) this.files = files
+    } catch (error) {
+      if (request === this.filesRequest && channelId === this.activeId) this.report(error)
+    } finally {
+      if (request === this.filesRequest && channelId === this.activeId) this.filesLoading = false
+    }
   }
 
   async refreshBookmarks() {
@@ -1116,8 +1173,9 @@ export class Workspace {
   }
 
   jumpToCode(relPath: string, startLine?: number, endLine?: number) {
+    if (!this.canOpenRightPanel('code')) return
     this.codeJumpTarget = { relPath, startLine, endLine }
-    this.rightMode = 'code'
+    this.openRightPanel('code')
   }
 
   addCodeQuoteToDraft(channelId: string, threadId: string | null, quote: CodeQuoteBlock) {
@@ -1159,14 +1217,10 @@ export class Workspace {
   }
 
   async jumpToMessage(channelId: string, messageId: string, threadRootId?: string | null) {
-    if (channelId !== this.activeId) {
-      this.activeId = channelId
-      this.threadId = null
-      void this.loadMembers(channelId)
-    }
+    this.activateChannel(channelId)
     if (threadRootId) {
       this.threadId = threadRootId
-      this.rightMode = 'thread'
+      this.openRightPanel('thread')
       if (!this.findMessage(threadRootId)) await this.loadDetail(threadRootId)
       await this.loadAround(channelId, threadRootId, messageId)
     } else {

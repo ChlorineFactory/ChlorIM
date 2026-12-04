@@ -12,9 +12,10 @@
   import RoomIcon from './RoomIcon.svelte'
   import Avatar from './Avatar.svelte'
 
-  let { workspace, open, close, openNewFolder, openEditFolder, openNewChannel, openDmPicker, openGroupDmPicker }: {
+  let { workspace, open, blocked = false, close, openNewFolder, openEditFolder, openNewChannel, openDmPicker, openGroupDmPicker }: {
     workspace: Workspace
     open: boolean
+    blocked?: boolean
     close: () => void
     openNewFolder: () => void
     openEditFolder: (folder: FolderGroup) => void
@@ -112,7 +113,7 @@
   }
 </script>
 
-<aside class="sidebar" class:drawer-open={open} aria-label="频道与文件夹">
+<aside class="sidebar" class:drawer-open={open} inert={blocked} aria-label="频道与文件夹">
   <header class="workspace-brand">
     <div class="brand-lockup">
       <span class="brand-mark" aria-hidden="true">
@@ -137,7 +138,7 @@
       <span>搜索消息或频道…</span>
       <kbd>⌘K</kbd>
     </button>
-    <button type="button" class="nav-room inbox-nav-btn" class:active={workspace.rightMode === 'inbox'}
+    <button type="button" class="nav-room inbox-nav-btn" class:active={workspace.rightOpen && workspace.rightMode === 'inbox'}
       onclick={() => { close(); workspace.openRightPanel('inbox') }}>
       <span class="nav-room-icon"><Inbox size={14} /></span>
       <span class="nav-room-name">收件箱 · @提及 / 任务 / 闹钟</span>
@@ -393,7 +394,7 @@
             <CheckCheck size={15} />
           </button>
         {/if}
-        <button class="icon-button" class:active-icon={workspace.rightMode === 'bookmarks'} type="button"
+        <button class="icon-button" class:active-icon={workspace.rightOpen && workspace.rightMode === 'bookmarks'} type="button"
           title="收藏夹" aria-label="我的收藏夹" onclick={() => { close(); workspace.openRightPanel('bookmarks') }}>
           <Bookmark size={15} />
         </button>

@@ -365,6 +365,7 @@ code, pre { font-family: var(--mono); }
 .header-dir-pill:hover { border-color: var(--accent); }
 .channel-title p { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .header-actions { display: flex; align-items: center; gap: 2px; }
+.workbench-trigger.icon-button { display: inline-flex; width: auto; padding-inline: 6px; gap: 5px; font-size: 12px; }
 .workspace-empty { display: grid; flex: 1; align-content: center; justify-items: center; gap: 10px; color: var(--muted); }
 .workspace-empty h2 { font-weight: 620; font-size: 15px; color: var(--text); }
 
@@ -374,6 +375,7 @@ code, pre { font-family: var(--mono); }
 .panel-header { padding: 0 10px 0 14px; background: var(--sidebar); justify-content: space-between; }
 .panel-header > div { display: flex; align-items: center; gap: 7px; }
 .panel-header svg { color: var(--dim); }
+.panel-header .right-panel-back { display: none; }
 .panel-header h2 { font-weight: 640; font-size: 13px; }
 .panel-count, .member-heading span { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .member-list { overflow-y: auto; padding: 10px 8px; }
@@ -1295,8 +1297,9 @@ button.read-receipt { cursor: pointer; }
 @media (max-width: 900px) {
   .discord-shell, .discord-shell.has-thread, .discord-shell.has-workbench, .discord-shell.right-hidden { grid-template-columns: 244px minmax(0, 1fr); }
   .right-panel, .right-panel.desktop-visible { display: none; }
-  .right-panel.mobile-visible { display: flex; position: fixed; top: 0; right: 0; bottom: 0; z-index: 12; width: min(460px, calc(100% - 28px)); box-shadow: var(--shadow); }
-  .drawer-shade.right-shade { display: block; position: fixed; inset: 0; z-index: 11; background: rgba(0, 0, 0, 0.55); }
+  .right-panel.mobile-visible { display: flex; position: fixed; inset: 0; z-index: 12; border: 0; }
+  .panel-header .right-panel-back { display: inline-grid; }
+  .panel-header .right-panel-close { display: none; }
   .desktop-panel-icon { display: none; }
   .mobile-panel-icon { display: block; }
 }
@@ -1319,9 +1322,10 @@ button.read-receipt { cursor: pointer; }
   .drawer-shade.left-shade { display: block; position: fixed; inset: 0; z-index: 11; background: rgba(0, 0, 0, 0.55); }
   .mobile-only { display: inline-grid; }
   .chat-header { padding-inline: 8px; gap: 6px; }
-  .header-actions { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-  .header-actions::-webkit-scrollbar { display: none; }
+  .header-actions { flex: none; }
   .header-actions .icon-button { flex: none; }
+  .channel-title h1 { min-width: 0; }
+  .channel-title h1 > span:first-child { overflow: hidden; text-overflow: ellipsis; }
   .composer-more-toggle { display: inline-grid; }
   .composer-more-panel { display: none; }
   .composer-more-panel.open {

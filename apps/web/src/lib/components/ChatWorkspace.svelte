@@ -1,14 +1,15 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import {
-    Activity, AtSign, Bell, BellOff, Bookmark, BookOpen, Code2, FolderOpen, GitBranch, Inbox, Layers, LayoutGrid, List, Menu, MessageSquare, MessageSquarePlus,
-    PanelRightClose, PanelRightOpen, Pin, Plus, RotateCcw, Search, Settings2, Star, Terminal as TerminalIcon, UsersRound, X,
+    Activity, ArrowLeft, AtSign, Bell, BellOff, Bookmark, BookOpen, ChevronDown, Code2, FolderOpen, GitBranch, Inbox, Layers,
+    LayoutGrid, List, Menu as MenuIcon, MessageSquare, MessageSquarePlus, MoreHorizontal, PanelRightClose, PanelRightOpen,
+    Pin, Plus, RotateCcw, Search, Settings2, Star, Terminal as TerminalIcon, UsersRound, X,
   } from 'lucide-svelte'
-  import type { Attachment, Workspace as FolderGroup } from '@chiorim/shared'
+  import type { Attachment, NotifyLevel, Workspace as FolderGroup } from '@chiorim/shared'
   import { copyText, errorText } from '$lib/api'
   import { shortPath } from '$lib/format'
   import { PRESENCE_META } from '$lib/presets'
-  import type { Workspace } from '$lib/stores/workspace.svelte'
+  import type { RightPanelMode, Workspace } from '$lib/stores/workspace.svelte'
   import Avatar from './Avatar.svelte'
   import Sidebar from './Sidebar.svelte'
   import RoomIcon from './RoomIcon.svelte'
@@ -23,10 +24,31 @@
     loadSettingsCenter, warmIdle,
   } from '$lib/lazy'
   import Dialog from './Dialog.svelte'
+  import Menu from './Menu.svelte'
+  import type { MenuItem } from './Menu.svelte'
   import Channels from '$lib/dialogs/Channels.svelte'
   import WorkspaceEditor from '$lib/dialogs/WorkspaceEditor.svelte'
 
-  type Modal = 'new-channel' | 'dm' | 'group-dm' | 'channel-settings' | 'member' | 'attachment' | 'new-folder' | 'edit-folder'
+  type Modal = 'new-channel' | 'dm' | 'group-dm' | 'channel-settings' | 'member' | 'attachment' | 'new-folder' | 'edit-folder' | 'notifications'
+  const notifyOptions = [
+    { id: 'all', label: '全部消息', icon: Bell },
+    { id: 'mentions', label: '仅 @我', icon: AtSign },
+    { id: 'mute', label: '静音', icon: BellOff },
+  ] satisfies { id: NotifyLevel; label: string; icon: typeof Bell }[]
+
+  const panels = [
+    { id: 'members', label: '频道成员', icon: UsersRound },
+    { id: 'thread', label: 'Thread', icon: MessageSquare },
+    { id: 'pins', label: '置顶消息', icon: Pin },
+    { id: 'bookmarks', label: '收藏夹', icon: Bookmark },
+    { id: 'code', label: '代码', icon: Code2, hint: '浏览频道工作目录的文件' },
+    { id: 'git', label: 'Git 改动', icon: GitBranch, hint: '查看未提交的 diff' },
+    { id: 'terminal', label: '终端', icon: TerminalIcon, hint: '在工作目录打开终端' },
+    { id: 'memory', label: '共享记忆', icon: BookOpen },
+    { id: 'artifacts', label: 'Artifacts 画布', icon: Layers },
+    { id: 'files', label: '频道文件', icon: FolderOpen },
+    { id: 'inbox', label: '收件箱', icon: Inbox },
+  ] satisfies Array<{ id: RightPanelMode; label: string; icon: typeof Bell; hint?: string }>
 
   let { workspace }: { workspace: Workspace } = $props()
   let modal = $state<Modal | null>(null)
@@ -35,8 +57,9 @@
   let editingFolder = $state<FolderGroup | null>(null)
   let previewFile = $state<Attachment | null>(null)
   let drawer = $state(false)
-  let rightOpen = $state(true)
-  let mobileRight = $state(false)
+  let narrow = $state(false)
+  let rightToggle = $state<HTMLButtonElement>()
+  let mobileRightBack = $state<HTMLButtonElement>()
   let boardCardMode = $state(true)
   let dmSearch = $state('')
   let groupDmName = $state('')
@@ -51,9 +74,16 @@
   onMount(() => {
     warmIdle(idlePrefetch)
     const onSettingsHash = () => { void workspace.readSettingsHash() }
+    const media = window.matchMedia('(max-width: 900px)')
+    const syncWidth = () => { narrow = media.matches }
+    syncWidth()
     onSettingsHash()
+    media.addEventListener('change', syncWidth)
     window.addEventListener('hashchange', onSettingsHash)
-    return () => window.removeEventListener('hashchange', onSettingsHash)
+    return () => {
+      media.removeEventListener('change', syncWidth)
+      window.removeEventListener('hashchange', onSettingsHash)
+    }
   })
 
   const channel = $derived(workspace.active)
@@ -61,20 +91,17 @@
   const peer = $derived(channel?.dm_peer ? workspace.allMembers.find(member => member.id === channel?.dm_peer?.id) ?? channel.dm_peer : null)
   const channelTitle = $derived(channel?.type === 'dm' ? peer?.display_name ?? '私聊' : channel?.name ?? '')
   const thread = $derived(workspace.threadId)
-  const showingSpecialRight = $derived(workspace.rightMode !== 'members')
+  const showingSpecialRight = $derived(workspace.rightOpen && workspace.rightMode !== 'members')
   const showingWorkbench = $derived(
-    workspace.rightMode === 'code' || workspace.rightMode === 'git' || workspace.rightMode === 'terminal' || workspace.rightMode === 'artifacts',
+    workspace.rightOpen && (workspace.rightMode === 'code' || workspace.rightMode === 'git' || workspace.rightMode === 'terminal' || workspace.rightMode === 'artifacts'),
   )
-  const channelWorkspace = $derived(channel?.workspace_id ? workspace.workspaces.find(ws => ws.id === channel.workspace_id) : undefined)
-  const canUseWorkbench = $derived(Boolean(channel?.effective_work_dir && workspace.hasPerm('use_workbench', channel)))
-  const canOpenTerminal = $derived(Boolean(channel?.effective_work_dir && !channelWorkspace?.host_bot_id && workspace.hasPerm('use_terminal', channel)))
   const activeRunsInChannel = $derived(channel ? (workspace.channelActivity[channel.id] ?? []) : [])
   const currentPinBanner = $derived(channel && !pinBannerDismissed[channel.id] && workspace.pins.length ? workspace.pins[pinBannerIdx % workspace.pins.length] : null)
   const recallBanner = $derived(
     workspace.recalledDraft && channel && workspace.recalledDraft.channelId === channel.id && Date.now() - workspace.recalledDraft.at < 120_000
       ? workspace.recalledDraft : null,
   )
-  const openRight = $derived(rightOpen || showingSpecialRight)
+  const openRight = $derived(narrow ? workspace.rightMobileOpen : workspace.rightOpen)
   const selectedMember = $derived(workspace.allMembers.find(member => member.id === memberId))
   const dmCandidates = $derived(workspace.members.filter(member => {
     if (member.id === workspace.user?.id) return false
@@ -82,19 +109,42 @@
     return member.username.includes(query) || member.display_name.toLowerCase().includes(query)
   }))
 
-  const rightTitle = $derived({
-    members: '频道成员',
-    thread: 'Thread',
-    pins: '置顶消息',
-    files: '频道文件',
-    bookmarks: '收藏夹',
-    code: '代码预览',
-    git: 'Git Diff',
-    terminal: '频道终端',
-    memory: '共享记忆',
-    artifacts: 'Artifacts 画布',
-    inbox: '收件箱',
-  }[workspace.rightMode])
+  const rightPanel = $derived(panels.find(panel => panel.id === workspace.rightMode) ?? panels[0])
+  const panelItems = $derived(panels.filter(panel => workspace.canOpenRightPanel(panel.id)).map(panelItem))
+  const workbenchItems = $derived(panelItems.filter(item => item.id === 'code' || item.id === 'git' || item.id === 'terminal'))
+  const notifyOption = $derived(notifyOptions.find(item => item.id === (channel?.notify_level ?? (channel?.muted ? 'mute' : 'all'))) ?? notifyOptions[0])
+  const moreItems = $derived.by((): MenuItem[] => {
+    if (!channel) return []
+    const { id, starred } = channel
+    const items = panels.filter(item => item.id === 'memory' || item.id === 'artifacts' || item.id === 'files')
+      .map(panelItem)
+    items.push({
+      id: 'star',
+      label: starred ? '取消星标频道' : '星标频道',
+      icon: Star,
+      onSelect: () => void workspace.toggleStar(id).catch(error => workspace.report(error)),
+    })
+    items.push({ id: 'notification', label: `通知：${notifyOption.label}`, icon: notifyOption.icon, onSelect: () => openModal('notifications') })
+    if (channel.type !== 'dm') items.push({ id: 'settings', label: '频道设置', icon: Settings2, onSelect: openChannelSettings })
+    return items
+  })
+
+  $effect(() => {
+    if (openRight && channel && !workspace.canOpenRightPanel(workspace.rightMode)) workspace.closeRightPanel()
+  })
+
+  $effect(() => {
+    const back = mobileRightBack
+    if (narrow && openRight && back && !back.closest('aside')?.contains(document.activeElement)) back.focus()
+  })
+
+  function panelItem(panel: typeof panels[number]): MenuItem {
+    return {
+      ...panel,
+      active: openRight && workspace.rightMode === panel.id,
+      onSelect: () => openPanel(panel.id),
+    }
+  }
 
   function openModal(next: Modal) {
     dmSearch = ''
@@ -114,39 +164,35 @@
   }
   function preview(file: Attachment) { previewFile = file; openModal('attachment') }
 
-  function closeRight() {
-    if (workspace.rightMode !== 'members') workspace.openRightPanel('members')
-    else rightOpen = false
-    mobileRight = false
+  function openChannelSettings() {
+    if (!channel) return
+    void workspace.loadMembers(channel.id, true)
+    openModal('channel-settings')
   }
 
-  function toggleRightMode(mode: Workspace['rightMode']) {
-    if (workspace.rightMode === mode && openRight) {
-      if (mode === 'members') rightOpen = false
-      else workspace.openRightPanel('members')
-      mobileRight = false
-      return
-    }
-    rightOpen = true
-    mobileRight = true
+  function closeRight() {
+    workspace.closeRightPanel()
+    void tick().then(() => rightToggle?.focus())
+  }
+
+  function openPanel(mode: RightPanelMode) {
     workspace.openRightPanel(mode)
   }
 
+  function toggleRightMode(mode: RightPanelMode) {
+    if (workspace.rightMode === mode && openRight) closeRight()
+    else openPanel(mode)
+  }
+
   function toggleRight() {
-    if (window.matchMedia('(max-width: 900px)').matches) {
-      if (mobileRight || showingSpecialRight) closeRight()
-      else mobileRight = true
-    } else if (showingSpecialRight) {
-      workspace.openRightPanel('members')
-    } else {
-      rightOpen = !rightOpen
-    }
+    if (openRight) closeRight()
+    else openPanel(workspace.canOpenRightPanel(workspace.rightMode) ? workspace.rightMode : 'members')
   }
 
   async function launchDm(id: string) {
     actionBusy = true
     actionError = ''
-    try { await workspace.dm(id); closeModal(); mobileRight = false }
+    try { await workspace.dm(id); closeModal() }
     catch (failure) { actionError = errorText(failure) }
     finally { actionBusy = false }
   }
@@ -161,16 +207,22 @@
       groupDmIds = []
       groupDmName = ''
       closeModal()
-      mobileRight = false
     } catch (failure) { actionError = errorText(failure) }
     finally { actionBusy = false }
   }
 
-  function cycleNotify(ch: NonNullable<typeof channel>) {
-    const order = ['all', 'mentions', 'mute'] as const
-    const cur = ch.notify_level ?? (ch.muted ? 'mute' : 'all')
-    const next = order[(order.indexOf(cur) + 1) % order.length]
-    void workspace.setNotifyLevel(ch.id, next).catch(e => workspace.report(e))
+  async function chooseNotify(level: NotifyLevel) {
+    if (!channel) return
+    actionBusy = true
+    actionError = ''
+    try {
+      await workspace.setNotifyLevel(channel.id, level)
+      closeModal()
+    } catch (error) {
+      actionError = errorText(error)
+    } finally {
+      actionBusy = false
+    }
   }
 
   function restoreRecalled() {
@@ -181,8 +233,8 @@
   }
 </script>
 
-<div class="discord-shell" class:right-hidden={!openRight} class:has-thread={showingSpecialRight} class:has-workbench={showingWorkbench}>
-  <Sidebar {workspace} open={drawer} close={() => { drawer = false }}
+<div class="discord-shell" class:right-hidden={!workspace.rightOpen} class:has-thread={showingSpecialRight} class:has-workbench={showingWorkbench}>
+  <Sidebar {workspace} open={drawer} blocked={narrow && openRight} close={() => { drawer = false }}
     openNewFolder={() => openModal('new-folder')}
     {openEditFolder}
     {openNewChannel}
@@ -193,10 +245,10 @@
     <button class="drawer-shade left-shade" type="button" aria-label="收起侧栏" onclick={() => { drawer = false }}></button>
   {/if}
 
-  <main class="chat-main">
+  <main class="chat-main" inert={narrow && openRight}>
     <header class="chat-header">
       <button class="icon-button mobile-only" type="button" aria-label="打开频道列表" onclick={() => { drawer = true }}>
-        <Menu size={20} />
+        <MenuIcon size={20} />
       </button>
 
       {#if channel}
@@ -227,83 +279,54 @@
         </div>
 
         <div class="header-actions">
-          {#if canUseWorkbench}
-            <button type="button" class="icon-button" class:active-icon={workspace.rightMode === 'code'}
-              title="代码文件树与预览" aria-label="代码预览" onclick={() => toggleRightMode('code')}>
-              <Code2 size={16} />
-            </button>
-            <button type="button" class="icon-button" class:active-icon={workspace.rightMode === 'git'}
-              title="Git 状态与 Diff" aria-label="Git Diff" onclick={() => toggleRightMode('git')}>
-              <GitBranch size={16} />
-            </button>
-            {#if canOpenTerminal}
-              <button type="button" class="icon-button" class:active-icon={workspace.rightMode === 'terminal'}
-                title="频道内嵌终端" aria-label="频道终端" onclick={() => toggleRightMode('terminal')}>
-                <TerminalIcon size={16} />
-              </button>
-            {/if}
+          {#if workbenchItems.length}
+            <Menu items={workbenchItems} label="工作台">
+              {#snippet trigger(props)}
+                <button type="button" {...props} class="icon-button workbench-trigger" title="工作台" aria-label="工作台"
+                  class:active-icon={workbenchItems.some(item => item.active)}>
+                  <Code2 size={16} />
+                  <span>工作台</span>
+                  <ChevronDown size={12} />
+                </button>
+              {/snippet}
+            </Menu>
           {/if}
-
-          <button type="button" class="icon-button" class:active-icon={workspace.rightMode === 'memory'}
-            title="工作区/频道共享记忆" aria-label="共享记忆" onclick={() => toggleRightMode('memory')}>
-            <BookOpen size={16} />
-          </button>
-
-          <button type="button" class="icon-button" class:active-icon={workspace.rightMode === 'artifacts'}
-            title="Live Artifacts 画布预览" aria-label="Artifacts 画布" onclick={() => toggleRightMode('artifacts')}>
-            <Layers size={16} />
-          </button>
 
           {#if channel.type === 'board'}
             <button type="button" class="icon-button" class:active-icon={boardCardMode}
               title={boardCardMode ? '切换为聊天流' : '切换为卡片墙'}
+              aria-label={boardCardMode ? '切换为聊天流' : '切换为卡片墙'}
               onclick={() => { boardCardMode = !boardCardMode }}>
               {#if boardCardMode}<List size={17} />{:else}<LayoutGrid size={17} />{/if}
             </button>
           {/if}
-
-          <button type="button" class="icon-button badge-button" class:active-icon={workspace.rightMode === 'pins'}
-            title="置顶消息" aria-label="置顶消息" onclick={() => toggleRightMode('pins')}>
-            <Pin size={16} />
-            {#if channel.pinned_count > 0}<span>{channel.pinned_count}</span>{/if}
-          </button>
-
-          <button type="button" class="icon-button" class:active-icon={workspace.rightMode === 'files'}
-            title="频道文件" aria-label="频道文件" onclick={() => toggleRightMode('files')}>
-            <FolderOpen size={16} />
-          </button>
-
-          <button type="button" class="icon-button" class:active-icon={Boolean(channel.starred)}
-            title={channel.starred ? '取消星标置顶' : '星标置顶频道'} aria-label="星标频道"
-            onclick={() => void workspace.toggleStar(channel.id).catch(e => workspace.report(e))}>
-            <Star size={16} />
-          </button>
-
-          <button type="button" class="icon-button"
-            title={channel.notify_level === 'mute' || channel.muted ? '当前：已静音（点击切到全部提醒）' : channel.notify_level === 'mentions' ? '当前：仅 @我提醒（点击切到静音）' : '当前：全部消息提醒（点击切到仅 @我）'}
-            aria-label="切换通知级别"
-            onclick={() => cycleNotify(channel)}>
-            {#if channel.notify_level === 'mute' || channel.muted}<BellOff size={16} />
-            {:else if channel.notify_level === 'mentions'}<AtSign size={16} />
-            {:else}<Bell size={16} />{/if}
-          </button>
 
           <button type="button" class="icon-button" title="搜索频道消息" aria-label="搜索此频道消息"
             onclick={() => workspace.openSearch(channel.id)}>
             <Search size={16} />
           </button>
 
-          {#if channel.type !== 'dm'}
-            <button type="button" class="icon-button" title="频道设置与权限" aria-label="频道设置"
-              onclick={() => { void workspace.loadMembers(channel.id, true); openModal('channel-settings') }}>
-              <Settings2 size={16} />
-            </button>
-          {/if}
+          <button type="button" class="icon-button badge-button" class:active-icon={openRight && workspace.rightMode === 'pins'}
+            title="置顶消息" aria-label="置顶消息" onclick={() => toggleRightMode('pins')}>
+            <Pin size={16} />
+            {#if channel.pinned_count > 0}<span>{channel.pinned_count}</span>{/if}
+          </button>
 
-          <button type="button" class="icon-button right-toggle" title="切换成员栏" aria-label="切换右侧栏" onclick={toggleRight}>
-            {#if openRight}<PanelRightClose size={17} class="desktop-panel-icon" />{:else}<PanelRightOpen size={17} class="desktop-panel-icon" />{/if}
+          <button type="button" class="icon-button right-toggle" bind:this={rightToggle} title="切换右栏" aria-label="切换右侧栏"
+            aria-expanded={openRight} onclick={toggleRight}>
+            {#if workspace.rightOpen}<PanelRightClose size={17} class="desktop-panel-icon" />{:else}<PanelRightOpen size={17} class="desktop-panel-icon" />{/if}
             <UsersRound size={17} class="mobile-panel-icon" />
           </button>
+
+          <Menu items={moreItems} label="更多频道操作">
+            {#snippet trigger(props)}
+              <button type="button" {...props} class="icon-button" title="更多频道操作" aria-label="更多频道操作"
+                class:active-icon={moreItems.some(item => item.active)}>
+                <MoreHorizontal size={17} />
+              </button>
+            {/snippet}
+          </Menu>
+
         </div>
       {:else}
         <div class="channel-title"><h1>ChiorIM</h1></div>
@@ -369,28 +392,27 @@
     {/if}
   </main>
 
-  {#if channel}
-    {#if mobileRight || showingSpecialRight}
-      <button type="button" class="drawer-shade right-shade" aria-label="收起右栏" onclick={closeRight}></button>
-    {/if}
-    <aside class="right-panel" class:desktop-visible={openRight} class:mobile-visible={mobileRight || showingSpecialRight} aria-label={rightTitle}>
+  {#if channel && openRight}
+    <aside class="right-panel" class:desktop-visible={workspace.rightOpen} class:mobile-visible={workspace.rightMobileOpen} aria-label={rightPanel.label}>
       <header class="panel-header">
         <div>
-          {#if workspace.rightMode === 'thread'}<MessageSquare size={15} />
-          {:else if workspace.rightMode === 'pins'}<Pin size={15} />
-          {:else if workspace.rightMode === 'files'}<FolderOpen size={15} />
-          {:else if workspace.rightMode === 'bookmarks'}<Bookmark size={15} />
-          {:else if workspace.rightMode === 'code'}<Code2 size={15} />
-          {:else if workspace.rightMode === 'git'}<GitBranch size={15} />
-          {:else if workspace.rightMode === 'terminal'}<TerminalIcon size={15} />
-          {:else if workspace.rightMode === 'memory'}<BookOpen size={15} />
-          {:else if workspace.rightMode === 'artifacts'}<Layers size={15} />
-          {:else if workspace.rightMode === 'inbox'}<Inbox size={15} />
-          {:else}<UsersRound size={15} />{/if}
-          <h2>{rightTitle}</h2>
+          <button bind:this={mobileRightBack} class="icon-button right-panel-back" type="button" aria-label="返回频道" title="返回频道" onclick={closeRight}>
+            <ArrowLeft size={18} />
+          </button>
+          <rightPanel.icon size={15} />
+          <h2>{rightPanel.label}</h2>
           {#if workspace.rightMode === 'members'}<span class="panel-count">{channel.member_count}</span>{/if}
         </div>
-        <button class="icon-button" type="button" aria-label="关闭右栏" title="关闭" onclick={closeRight}><X size={16} /></button>
+        <div>
+          <Menu items={panelItems} label="切换右栏面板">
+            {#snippet trigger(props)}
+              <button type="button" {...props} class="icon-button" aria-label="切换右栏面板" title="切换右栏面板">
+                <ChevronDown size={16} />
+              </button>
+            {/snippet}
+          </Menu>
+          <button class="icon-button right-panel-close" type="button" aria-label="关闭右栏" title="关闭右栏" onclick={closeRight}><X size={16} /></button>
+        </div>
       </header>
 
       {#if workspace.rightMode === 'thread' && thread}
@@ -401,7 +423,7 @@
       {:else if workspace.rightMode === 'members'}
         <MemberList members={workspace.roomMembers} open={openMember} />
       {:else}
-        <RightDrawerContent {workspace} {channel} {canManage} {preview} />
+        {#key channel.id}<RightDrawerContent {workspace} {channel} {canManage} {preview} />{/key}
       {/if}
     </aside>
   {/if}
@@ -460,6 +482,7 @@
         : modal === 'edit-folder' ? `文件夹设置 · ${editingFolder?.name ?? ''}`
         : modal === 'new-channel' ? '新建频道'
         : modal === 'channel-settings' ? `频道设置 · #${channel?.name ?? ''}`
+        : modal === 'notifications' ? '频道通知'
         : modal === 'group-dm' ? '快速发起多人群聊'
         : modal === 'dm' ? '发起私聊' : '成员资料'}
       close={closeModal}
@@ -472,6 +495,14 @@
         <Channels {workspace} defaultWorkspaceId={targetFolderId} close={closeModal} />
       {:else if modal === 'channel-settings' && channel}
         <Channels {workspace} room={channel} close={closeModal} />
+      {:else if modal === 'notifications'}
+        <div class="drawer-tabs" role="group" aria-label="通知级别">
+          {#each notifyOptions as option (option.id)}
+            <button type="button" class:active={notifyOption.id === option.id} aria-pressed={notifyOption.id === option.id}
+              disabled={actionBusy} onclick={() => void chooseNotify(option.id)}>{option.label}</button>
+          {/each}
+        </div>
+        {#if actionError}<p class="form-error" role="alert">{actionError}</p>{/if}
       {:else if modal === 'group-dm'}
         <form class="stack-form" onsubmit={launchGroupDm}>
           <label>群聊名称（可选，留空自动用成员名拼接）
