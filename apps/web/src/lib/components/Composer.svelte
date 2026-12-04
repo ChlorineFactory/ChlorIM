@@ -11,6 +11,8 @@
   import type { Workspace } from '$lib/stores/workspace.svelte'
   import Avatar from './Avatar.svelte'
   import EmojiPicker from './EmojiPicker.svelte'
+  import Menu from './Menu.svelte'
+  import type { MenuItem } from './Menu.svelte'
 
   let { workspace, channel, thread = null, placeholder, preview }: {
     workspace: Workspace; channel: string; thread?: string | null; placeholder: string; preview: (file: FileAttachment) => void
@@ -38,10 +40,9 @@
   let error = $state('')
   let uploading = $state(0)
   let drag = $state(false)
+  let dragDepth = 0
   let emojiOpen = $state(false)
   let scheduleOpen = $state(false)
-  // 窄屏把低频控件收进"更多"；附件 / 表情 / @提及 / 发送始终保持一键触达。
-  let moreOpen = $state(false)
   let scheduleAt = $state('')
   let scheduledList = $state<ScheduledMessage[]>([])
   let scheduleBusy = $state(false)
@@ -77,6 +78,11 @@
 
   const menuCount = $derived(slashItems.length || matches.length)
   const selected = $derived(Math.min(highlighted, Math.max(0, menuCount - 1)))
+  const moreItems: MenuItem[] = [
+    { id: 'slash', label: '斜杠命令', icon: Terminal, onSelect: () => void insertPrefix('/') },
+    { id: 'poll', label: '发起投票', icon: BarChart3, onSelect: () => { workspace.pollModalOpen = true } },
+    { id: 'schedule', label: '定时发送', icon: CalendarClock, onSelect: () => void toggleSchedule() },
+  ]
 
   function fit(node: HTMLTextAreaElement, _value: string) {
     if (CSS.supports('field-sizing', 'content')) return
@@ -115,7 +121,7 @@
   }
 
   async function attach(list: File[]) {
-    if (!list.length) return
+    if (!canAttach || !list.length) return
     const origin = key
     const userId = workspace.user?.id
     const remaining = Math.max(0, 20 - draft.attachments.length - uploading)
@@ -133,6 +139,30 @@
         error = errorText(failure)
       } finally { uploading-- }
     }))
+  }
+
+  function isFileDrag(event: DragEvent) {
+    return canAttach && event.dataTransfer?.types.includes('Files')
+  }
+
+  function dragEnter(event: DragEvent) {
+    if (!isFileDrag(event)) return
+    event.preventDefault()
+    dragDepth++
+    drag = true
+  }
+
+  function dragLeave() {
+    dragDepth = Math.max(0, dragDepth - 1)
+    drag = dragDepth > 0
+  }
+
+  function dropFiles(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes('Files')) return
+    event.preventDefault()
+    dragDepth = 0
+    drag = false
+    void attach(Array.from(event.dataTransfer.files))
   }
 
   async function send() {
@@ -159,13 +189,15 @@
 
   function keydown(event: KeyboardEvent) {
     if (event.isComposing || composing || event.keyCode === 229) return
+    const enter = event.key === 'Enter' && !event.shiftKey && !event.altKey
+    const modifier = event.ctrlKey || event.metaKey
     if (menuCount > 0) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
         highlighted = (selected + (event.key === 'ArrowDown' ? 1 : -1) + menuCount) % menuCount
         return
       }
-      if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+      if ((enter && !modifier) || event.key === 'Tab') {
         event.preventDefault()
         if (slashItems.length) void chooseSlash(slashItems[selected])
         else if (matches.length) void chooseMention(matches[selected])
@@ -178,7 +210,7 @@
       workspace.setReply(channel, thread, null)
       return
     }
-    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send() }
+    if (enter && (workspace.enterSends || modifier)) { event.preventDefault(); void send() }
   }
 
   async function insertPrefix(symbol: '@' | '/') {
@@ -297,9 +329,10 @@
     </div>
   {:else}
   <form class="composer" class:drag onsubmit={(event) => { event.preventDefault(); void send() }}
-    ondragover={(event) => { if (event.dataTransfer?.types.includes('Files')) { event.preventDefault(); drag = true } }}
-    ondragleave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) drag = false }}
-    ondrop={(event) => { event.preventDefault(); drag = false; void attach(Array.from(event.dataTransfer?.files ?? [])) }}>
+    ondragenter={dragEnter}
+    ondragover={(event) => { if (isFileDrag(event)) event.preventDefault() }}
+    ondragleave={dragLeave} ondrop={dropFiles}>
+    {#if drag}<div class="composer-drop-overlay" role="status">松开以上传</div>{/if}
     {#if reply}
       <div class="composer-reply">
         <Quote size={13} />
@@ -389,7 +422,7 @@
         onkeydown={keydown}
         onpaste={(event) => {
           const files = Array.from(event.clipboardData?.files ?? []).filter(file => imageMime(file.type))
-          if (files.length) { event.preventDefault(); void attach(files) }
+          if (canAttach && files.length) { event.preventDefault(); void attach(files) }
         }}></textarea>
     </div>
     <div class="composer-controls">
@@ -399,16 +432,13 @@
       <button type="button" class="icon-button" class:active-icon={emojiOpen} title="表情与贴纸" aria-label="表情与贴纸"
         onclick={() => { emojiOpen = !emojiOpen; scheduleOpen = false }}><Smile size={16} /></button>
       <button type="button" class="icon-button" title="@提及" aria-label="提及成员" onclick={() => void insertPrefix('@')}><AtSign size={16} /></button>
-      <button type="button" class="icon-button composer-more-toggle" class:active-icon={moreOpen}
-        title="更多操作" aria-label="更多操作" aria-expanded={moreOpen}
-        onclick={() => { moreOpen = !moreOpen }}><MoreHorizontal size={16} /></button>
-      <div class="composer-more-panel" class:open={moreOpen}>
-        <button type="button" class="icon-button" title="斜杠命令与 Skill" aria-label="斜杠命令" onclick={() => { moreOpen = false; void insertPrefix('/') }}><Terminal size={15} /></button>
-        <button type="button" class="icon-button" title="发起投票" aria-label="发起投票"
-          onclick={() => { moreOpen = false; workspace.pollModalOpen = true }}><BarChart3 size={15} /></button>
-        <button type="button" class="icon-button" class:active-icon={scheduleOpen} title="定时发送" aria-label="定时发送"
-          onclick={() => { moreOpen = false; void toggleSchedule() }}><CalendarClock size={15} /></button>
-      </div>
+      <Menu items={moreItems} label="更多发送操作">
+        {#snippet trigger(props)}
+          <button type="button" {...props} class="icon-button" title="更多发送操作" aria-label="更多发送操作">
+            <MoreHorizontal size={16} />
+          </button>
+        {/snippet}
+      </Menu>
       {#if slowModeSec > 0}
         <span class="slow-mode-pill" title={`慢速模式：每 ${slowModeSec} 秒可发言 1 次`}><Clock size={11} /> {slowModeSec}s</span>
       {/if}
@@ -419,5 +449,10 @@
       void attach(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''
     }} />
   </form>
+  {#if focused && !draft.text && !draft.attachments.length && !codeQuotes.length}
+    <p class="composer-shortcut-hint">
+      {workspace.enterSends ? 'Enter 发送 · Shift+Enter 换行' : 'Ctrl/⌘+Enter 发送 · Enter 换行'} · / 命令 · @ 提及
+    </p>
+  {/if}
   {/if}
 </div>

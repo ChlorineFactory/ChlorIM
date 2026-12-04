@@ -67,6 +67,7 @@ export type ConfirmRequest = {
 }
 
 type Presence = { online: boolean; runtime?: BridgeRuntime }
+type Draft = { text: string; attachments: Attachment[]; codeQuotes?: CodeQuoteBlock[] }
 const compareIds = (a: Message, b: Message) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 const sorted = (rows: Iterable<Message>) => Array.from(rows).sort(compareIds)
 const newFeed = (): Feed => ({ rows: [], before: null, loading: false, loaded: false, error: '' })
@@ -90,6 +91,7 @@ export class Workspace {
   connection = $state<'connecting' | 'connected' | 'reconnecting'>('connecting')
   theme = $state<'dark' | 'light'>('dark')
   chatLayout = $state<'stream' | 'bubble'>('stream')
+  enterSends = $state(true)
   desktopNotify = $state(false)
   soundNotify = $state(false)
   feeds = $state<Record<string, Feed>>({})
@@ -97,7 +99,12 @@ export class Workspace {
   pending = $state<PendingMessage[]>([])
   pendingDeleteIds = new SvelteSet<string>()
   typing = $state<Record<string, string[]>>({})
-  drafts = new SvelteMap<string, { text: string; attachments: Attachment[]; codeQuotes?: CodeQuoteBlock[] }>()
+  drafts = new SvelteMap<string, Draft>()
+  draftChannelIds = $derived(new Set(
+    [...this.drafts.entries()]
+      .filter(([, draft]) => draft.text.trim() || draft.attachments.length || draft.codeQuotes?.length)
+      .map(([key]) => key.split('/')[0]),
+  ))
   replyingTo = $state<Record<string, Message | null>>({})
   highlightedId = $state<string | null>(null)
   unreadStartId = $state<Record<string, string | null>>({})
@@ -378,6 +385,7 @@ export class Workspace {
       else this.setTheme(window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark', false)
       this.desktopNotify = localStorage.getItem('chior-notify-desktop') === '1' && typeof Notification !== 'undefined' && Notification.permission === 'granted'
       this.soundNotify = localStorage.getItem('chior-notify-sound') === '1'
+      this.enterSends = localStorage.getItem('chior-enter-send') !== '0'
     } catch { this.setTheme('dark', false) }
     await this.bootstrap()
   }
@@ -449,6 +457,12 @@ export class Workspace {
     return true
   }
 
+  setEnterSends(enabled: boolean) {
+    try { localStorage.setItem('chior-enter-send', enabled ? '1' : '0') } catch { return false }
+    this.enterSends = enabled
+    return true
+  }
+
   private loadSavedDrafts() {
     try {
       const raw = localStorage.getItem('chiorim_drafts')
@@ -460,8 +474,8 @@ export class Workspace {
     } catch { /* ignore */ }
   }
 
-  saveDraft(key: string, draft: { text: string; attachments: Attachment[] }) {
-    if (!draft.text && !draft.attachments.length) this.drafts.delete(key)
+  saveDraft(key: string, draft: Draft) {
+    if (!draft.text && !draft.attachments.length && !draft.codeQuotes?.length) this.drafts.delete(key)
     else this.drafts.set(key, draft)
     this.persistDrafts()
   }
@@ -1487,6 +1501,10 @@ export class Workspace {
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
     const signal = this.lifetime.signal
     this.pending = [...this.pending, { nonce, channel, payload, createdAt: Date.now(), state: 'sending' }]
+    if (!navigator.onLine) {
+      this.failPending(nonce, '当前离线，恢复网络后可重试')
+      return
+    }
     const event = clientUpSchema.parse({ type: 'message.send', channel_id: channel, ...payload, client_nonce: nonce })
     if (this.transmit(event)) {
       this.pendingTimers.set(nonce, setTimeout(() => this.failPending(nonce, '服务器尚未确认这条消息。', 'unconfirmed'), 12_000))

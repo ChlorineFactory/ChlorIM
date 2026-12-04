@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
-  import { ArrowDown, ArrowUp, Clock3, Forward, MessageSquareText, Sparkles, X } from 'lucide-svelte'
+  import { ArrowDown, ArrowUp, Clock3, Forward, MessageSquareText, Sparkles } from 'lucide-svelte'
   import type { Attachment, Channel } from '@chiorim/shared'
   import { dayKey, formatDay, formatTime } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
@@ -54,7 +54,17 @@
   let atBottom = $state(true)
   let unseenBelow = $state(0)
   let lastSeenCount = $state(0)
+  let pendingClock = $state(Date.now())
   let loadingOlder = false
+
+  $effect(() => {
+    const now = Date.now()
+    pendingClock = now
+    const timers = pending
+      .filter(row => row.state !== 'failed' && row.createdAt + 10_000 > now)
+      .map(row => setTimeout(() => { pendingClock = Date.now() }, row.createdAt + 10_000 - now))
+    return () => { for (const timer of timers) clearTimeout(timer) }
+  })
 
   function jumpUnread() {
     if (!unreadMarker || !viewport) return
@@ -249,13 +259,21 @@
                 {#each row.payload.attachments as file (file.url)}<AttachmentView {file} {preview} />{/each}
               </div>
             {/if}
-            {#if row.state === 'sending'}
-              <div class="message-status"><Clock3 size={13} /> 发送中…</div>
-            {:else}
+            {#if row.state === 'failed'}
               <div class="message-status danger" role="status">
-                <span>{row.error}</span>
-                <button class="button quiet" type="button" onclick={() => void resendPending(row.nonce, row.channel, row.payload, row.state)}>重发</button>
-                <button class="icon-button" type="button" aria-label="移除本地消息" onclick={() => workspace.dismissPending(row.nonce)}><X size={14} /></button>
+                <span>发送失败{row.error ? ` · ${row.error}` : ''}</span>
+                <button class="button quiet" type="button" onclick={() => void resendPending(row.nonce, row.channel, row.payload, row.state)}>重试</button>
+                <button class="button quiet" type="button" onclick={() => workspace.dismissPending(row.nonce)}>删除</button>
+              </div>
+            {:else}
+              <div class="message-status" role="status">
+                <Clock3 size={13} />
+                <span>{pendingClock - row.createdAt < 10_000 ? '发送中…' :
+                  row.state === 'unconfirmed' ? '网络较慢，发送结果待确认' : '网络较慢，仍在尝试'}</span>
+                {#if row.state === 'unconfirmed'}
+                  <button class="button quiet" type="button" onclick={() => void resendPending(row.nonce, row.channel, row.payload, row.state)}>重试</button>
+                  <button class="button quiet" type="button" onclick={() => workspace.dismissPending(row.nonce)}>删除</button>
+                {/if}
               </div>
             {/if}
           </div>

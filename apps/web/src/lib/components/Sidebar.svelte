@@ -1,7 +1,7 @@
 <script lang="ts">
   import {
     Archive, ArrowDownUp, BellOff, Bookmark, CheckCheck, ChevronDown, ChevronRight, Copy, Filter, Folder, FolderOpen,
-    FolderPlus, Inbox, Plus, Search, Settings, Settings2, Star, UsersRound, X,
+    FolderPlus, Inbox, PencilLine, Plus, Search, Settings, Settings2, Star, UsersRound, X,
   } from 'lucide-svelte'
   import { profilePatchSchema, userSchema } from '@chiorim/shared'
   import type { Channel, PresenceStatus, Workspace as FolderGroup } from '@chiorim/shared'
@@ -56,7 +56,7 @@
   const dmUnreadTotal = $derived(dms.reduce((sum, room) => sum + (room.muted ? 0 : room.unread_count), 0))
 
   function hasDraft(channelId: string) {
-    return Boolean(workspace.drafts.get(channelId)?.text.trim())
+    return channelId !== workspace.activeId && workspace.draftChannelIds.has(channelId)
   }
 
   function roomsFor(folder: FolderGroup, index: number) {
@@ -112,6 +112,14 @@
     finally { savingStatus = false }
   }
 </script>
+
+{#snippet draftIndicator(id: string)}
+  {#if hasDraft(id)}
+    <span class="draft-indicator" title="有未发送的草稿" role="img" aria-label="有未发送的草稿">
+      <PencilLine size={12} />
+    </span>
+  {/if}
+{/snippet}
 
 <aside class="sidebar" class:drawer-open={open} inert={blocked} aria-label="频道与文件夹">
   <header class="workspace-brand">
@@ -169,8 +177,10 @@
             type="button" onclick={() => go(room)}>
             <span class="nav-room-icon"><RoomIcon type={room.type} /></span>
             <span class="nav-room-main">
-              <span class="nav-room-name">{room.type === 'dm' ? room.dm_peer?.display_name ?? '私聊' : room.name}</span>
-              {#if hasDraft(room.id)}<small class="draft-tag">[草稿]</small>{/if}
+              <span class="nav-room-label">
+                <span class="nav-room-name">{room.type === 'dm' ? room.dm_peer?.display_name ?? '私聊' : room.name}</span>
+                {@render draftIndicator(room.id)}
+              </span>
             </span>
             {#if (room.mention_count ?? 0) > 0}
               <span class="mention-badge">@{room.mention_count}</span>
@@ -244,9 +254,11 @@
               onclick={() => go(room)}>
               <span class="nav-room-icon"><RoomIcon type={room.type} /></span>
               <span class="nav-room-main">
-                <span class="nav-room-name">{room.name}</span>
-                {#if hasDraft(room.id)}<small class="draft-tag">[草稿]</small>
-                {:else if room.work_dir}<small class="sub-dir-tag">{room.work_dir}</small>{/if}
+                <span class="nav-room-label">
+                  <span class="nav-room-name">{room.name}</span>
+                  {@render draftIndicator(room.id)}
+                </span>
+                {#if room.work_dir}<small class="sub-dir-tag">{room.work_dir}</small>{/if}
               </span>
               {#if room.muted}<BellOff size={12} class="muted-icon" />{/if}
               {#if (room.mention_count ?? 0) > 0}
@@ -304,9 +316,12 @@
               <span class="nav-room-icon"><RoomIcon type="dm" /></span>
             {/if}
             <span class="dm-meta">
-              <span class="nav-room-name">{peer?.display_name ?? '私聊'}</span>
-              {#if hasDraft(room.id)}
-                <small class="draft-tag">[草稿] {workspace.drafts.get(room.id)?.text.slice(0, 28)}</small>
+              <span class="nav-room-label">
+                <span class="nav-room-name">{peer?.display_name ?? '私聊'}</span>
+                {@render draftIndicator(room.id)}
+              </span>
+              {#if hasDraft(room.id) && workspace.drafts.get(room.id)?.text.trim()}
+                <small>{workspace.drafts.get(room.id)?.text.slice(0, 28)}</small>
               {:else if room.last_message_preview}
                 <small>{room.last_message_preview}</small>
               {:else if peer?.status_text}
@@ -352,7 +367,10 @@
           {#each archivedRooms as room (room.id)}
             <button class="nav-room is-muted" class:active={workspace.activeId === room.id} type="button" onclick={() => go(room)}>
               <span class="nav-room-icon"><RoomIcon type={room.type} /></span>
-              <span class="nav-room-name">{room.name}</span>
+              <span class="nav-room-label">
+                <span class="nav-room-name">{room.name}</span>
+                {@render draftIndicator(room.id)}
+              </span>
             </button>
           {/each}
         {/if}

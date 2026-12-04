@@ -597,8 +597,15 @@ code, pre { font-family: var(--mono); }
 /* Composer */
 .composer-wrap { position: relative; flex: none; padding: 0 18px 14px; }
 .right-panel .composer-wrap { padding: 0 10px 10px; }
-.composer { display: grid; overflow: hidden; border-radius: 8px; border: 1px solid var(--stroke-strong); background: var(--card); transition: border-color 120ms; }
+.composer { position: relative; display: grid; overflow: hidden; border-radius: 8px; border: 1px solid var(--stroke-strong); background: var(--card); transition: border-color 120ms; }
 .composer:focus-within, .composer.drag { border-color: var(--accent); }
+.composer-drop-overlay {
+  position: absolute; inset: 0; z-index: 45; display: grid; place-items: center; pointer-events: none;
+  border: 2px dashed var(--accent); border-radius: inherit;
+  background: color-mix(in srgb, var(--card) 88%, var(--accent)); color: var(--text); font-weight: 650;
+}
+.composer-shortcut-hint { margin: 4px 2px 0; color: var(--muted); font-size: 11px; }
+@media (width < 720px) { .composer-shortcut-hint { display: none; } }
 .composer-reply {
   display: flex; align-items: center; gap: 7px; padding: 5px 8px 5px 11px;
   background: var(--sidebar); border-bottom: 1px solid var(--stroke); font-size: 12px; color: var(--muted);
@@ -611,9 +618,6 @@ code, pre { font-family: var(--mono); }
 }
 .composer textarea::placeholder { color: var(--muted); }
 .composer-controls { position: relative; display: flex; align-items: center; gap: 2px; padding: 3px 6px 5px; }
-/* 宽屏下"更多"面板直接展开在控件行内，窄屏才折叠 */
-.composer-more-toggle { display: none; }
-.composer-more-panel { display: contents; }
 .composer-controls .icon-button { width: 27px; height: 26px; }
 .send-button {
   display: inline-grid; place-items: center; width: 28px; height: 26px; margin-left: auto;
@@ -1189,7 +1193,9 @@ dialog.search-dialog { width: min(600px, calc(100vw - 24px)); max-height: min(74
   margin-left: auto; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 700;
   background: var(--danger); color: #fff; flex-shrink: 0;
 }
-.draft-tag { color: var(--danger); font-weight: 600; font-size: 11px; }
+.nav-room-label { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.nav-room-label > .nav-room-name { flex: 0 1 auto; }
+.draft-indicator { display: inline-flex; flex: none; color: var(--muted); }
 .inbox-drawer { display: flex; flex-direction: column; gap: 8px; padding: 10px; height: 100%; overflow: hidden; }
 .inbox-tabs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .inbox-tabs > button:not(.icon-button) {
@@ -1321,14 +1327,6 @@ button.read-receipt { cursor: pointer; }
   .header-actions .icon-button { flex: none; }
   .channel-title h1 { min-width: 0; }
   .channel-title h1 > span:first-child { overflow: hidden; text-overflow: ellipsis; }
-  .composer-more-toggle { display: inline-grid; }
-  .composer-more-panel { display: none; }
-  .composer-more-panel.open {
-    display: flex; align-items: center; gap: 2px;
-    position: absolute; right: 6px; bottom: calc(100% + 4px); z-index: 6;
-    padding: 4px; border: 1px solid var(--stroke-strong); border-radius: 8px;
-    background: var(--card); box-shadow: var(--shadow);
-  }
   .channel-title p { display: none; }
   .header-dir-pill { max-width: 120px; }
   .message-row { grid-template-columns: 32px minmax(0, 1fr); padding-inline: 11px; gap: 8px; }

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Moon, Sun } from 'lucide-svelte'
   import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
+  import SettingRow from '$lib/components/settings/SettingRow.svelte'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
   let { workspace }: { workspace: Workspace } = $props()
@@ -13,6 +14,15 @@
   function chooseLayout(layout: Workspace['chatLayout']) {
     if (workspace.setChatLayout(layout)) workspace.toast('已保存', 'success')
     else workspace.toast('无法在当前浏览器保存聊天布局', 'error')
+  }
+
+  function updateEnterSends(control: HTMLInputElement) {
+    if (workspace.setEnterSends(control.checked)) {
+      workspace.toast('已保存', 'success')
+    } else {
+      control.checked = workspace.enterSends
+      workspace.toast('无法在当前浏览器保存发送键偏好', 'error')
+    }
   }
 </script>
 
@@ -43,5 +53,10 @@
         <strong>左右气泡（IM 风格）</strong>
       </button>
     </div>
+  </SettingsSection>
+  <SettingsSection title="键盘">
+    <SettingRow label="按 Enter 发送" hint="关闭后按 Enter 换行，按 Ctrl/⌘+Enter 发送">
+      <input type="checkbox" checked={workspace.enterSends} onchange={(event) => updateEnterSends(event.currentTarget)} />
+    </SettingRow>
   </SettingsSection>
 </div>
