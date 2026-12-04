@@ -9,6 +9,19 @@ function createFakeCodex(binDir: string) {
   const script = `#!/usr/bin/env node
 const fs = require('node:fs')
 const args = process.argv.slice(2)
+if (args[0] === 'app-server') {
+  const lines = require('node:readline').createInterface({ input: process.stdin });
+  lines.on('line', line => {
+    const { id, method } = JSON.parse(line);
+    if (method === 'initialized') return;
+    const result = method === 'config/read' ? { config: { model: 'o3-mini' } } : method === 'model/list' ? { data: [
+      { model: 'o3-mini', displayName: 'Fixture Default', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
+      { model: 'vendor/codex-compatible', displayName: 'Fixture Codex', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] },
+    ], nextCursor: null } : {};
+    console.log(JSON.stringify({ id, result }));
+  });
+  return;
+}
 let stdin = ''
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', chunk => { stdin += chunk })
@@ -31,7 +44,8 @@ process.stdin.on('end', () => {
     resumed,
     approval: args[args.indexOf('--ask-for-approval') + 1],
     sandbox: args[args.indexOf('--sandbox') + 1],
-    model: args.includes('-m') ? args[args.indexOf('-m') + 1] : null,
+    model: args.find(arg => arg.startsWith('--model='))?.slice('--model='.length) ?? (args.includes('-m') ? args[args.indexOf('-m') + 1] : null),
+    reasoning: args.includes('-c') ? args[args.indexOf('-c') + 1] : null,
     prompt: payload.message,
   })
   console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: reply } }))
@@ -146,7 +160,12 @@ test('runs same-host local agent directly without chior-bridge, supports folder 
   expect(firstReply!.blocks.some(b => b.type === 'thinking')).toBe(true)
   expect(firstReply!.blocks.some(b => b.type === 'tool_call' && b.status === 'done')).toBe(true)
 
-  // Second turn: resumes saved external_session_id automatically.
+  // Second turn: applies the conversation settings and resumes the same external session.
+  expect(await h.api('GET', `/api/channels/${room.id}/session-models?bot_id=${bot.user_id}`, admin.token))
+    .toEqual([expect.objectContaining({ default_model: 'o3-mini', models: ['o3-mini', 'vendor/codex-compatible'] })])
+  await h.api('PUT', `/api/channels/${room.id}/session-models/${bot.user_id}`, admin.token, {
+    model: 'vendor/codex-compatible', reasoning_effort: 'high',
+  })
   await h.api('POST', `/api/channels/${room.id}/messages`, admin.token, { content: '@local_codex follow-up' }, 201)
   let secondReply: Message | undefined
   await vi.waitFor(async () => {
@@ -154,7 +173,9 @@ test('runs same-host local agent directly without chior-bridge, supports folder 
     secondReply = page.messages.find(m => m.author_id === bot.user_id && m.id !== firstReply!.id && m.status === 'done')
     expect(secondReply).toBeDefined()
   }, { timeout: 5000 })
-  expect(JSON.parse(secondReply!.content)).toMatchObject({ resumed: 'thr_local_1' })
+  expect(JSON.parse(secondReply!.content)).toMatchObject({
+    resumed: 'thr_local_1', model: 'vendor/codex-compatible', reasoning: 'model_reasoning_effort="high"',
+  })
 
   // /status and /reset work seamlessly for local bots.
   const cmdStatus = await h.api<{ ok: true; message: string }>('POST', `/api/channels/${room.id}/command`, admin.token, { command: '/status' })

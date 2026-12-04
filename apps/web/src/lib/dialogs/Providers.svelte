@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { FlaskConical, Plus, Server, Trash2 } from 'lucide-svelte'
-  import { providerCreateSchema, providerListSchema, providerPatchSchema, providerSchema, providerTestResponseSchema, providerTypeSchema } from '@chiorim/shared'
+  import { providerCreateSchema, providerDiscoverySchema, providerListSchema, providerPatchSchema, providerSchema, providerTestResponseSchema, providerTypeSchema } from '@chiorim/shared'
   import type { CreateProviderRequest, Provider } from '@chiorim/shared'
   import { api, errorText, remove } from '$lib/api'
   import SaveBar from '$lib/components/settings/SaveBar.svelte'
@@ -18,13 +18,20 @@
   let models = $state('')
   let hermes = $state(false)
   let found = $state<string[]>([])
+  let discoveryFor = $state('')
+  let discovered = $state(false)
   let picked = $state<string[]>([])
+  let modelQuery = $state('')
   let busy = $state(false)
   let error = $state('')
   let form = $state<HTMLFormElement>()
   let savedValues = $state('')
   const dirty = $derived(formValues() !== savedValues)
   const parsedModels = $derived([...new Set(models.split(/[,\n]/).map(model => model.trim()).filter(Boolean))])
+  const endpoint = $derived(JSON.stringify([type, base.trim(), key, clearKey]))
+  const hasCatalog = $derived(discovered && discoveryFor === endpoint)
+  const query = $derived(modelQuery.trim())
+  const available = $derived(hasCatalog ? found.filter(model => model.toLowerCase().includes(query.toLowerCase())) : [])
 
   function formValues() {
     return JSON.stringify([type, name, base, key, clearKey, models, hermes])
@@ -49,7 +56,9 @@
     models = item?.models.join('\n') ?? ''
     hermes = item?.hermes_session_header ?? false
     found = []
+    discovered = false
     picked = []
+    modelQuery = ''
     error = ''
     savedValues = formValues()
   }
@@ -76,20 +85,36 @@
   }
 
   function testConnection() {
-    if (!selected || selected === 'new') return
-    const { id } = selected
+    if (!selected) return
+    const requested = endpoint
+    discovered = false
+    picked = []
     return action(async () => {
-      const result = await api(`/providers/${id}/test`, providerTestResponseSchema, 'POST')
-      found = [...new Set(result.models)]
-      picked = found.filter(model => !parsedModels.includes(model))
+      const payload = providerDiscoverySchema.parse({
+        type, base_url: base.trim(), api_key: clearKey ? '' : key || undefined,
+        provider_id: selected && selected !== 'new' ? selected.id : undefined,
+      })
+      const result = await api('/providers/discover', providerTestResponseSchema, 'POST', payload)
+      if (requested !== endpoint) return
+      found = [...new Set(result.models.map(model => model.trim()).filter(model => model && model.length <= 256))]
+      discoveryFor = requested
+      discovered = true
       workspace.toast(found.length ? `连接成功，发现 ${found.length} 个模型` : '连接成功', 'success')
     })
   }
 
-  function addModels() {
-    models = [...new Set([...parsedModels, ...picked])].join('\n')
+  function addModels(additions: string[]) {
+    const combined = [...new Set([...parsedModels, ...additions])]
+    if (combined.length > 100) { error = '最多可保存 100 个常用模型。'; return }
+    models = combined.join('\n')
+    error = ''
     picked = []
+    modelQuery = ''
     workspace.toast('模型已加入表单，点「保存」生效', 'info')
+  }
+
+  function pickModel(model: string, checked: boolean) {
+    picked = checked ? [...picked, model] : picked.filter(item => item !== model)
   }
 
   async function deleteProvider(provider: Provider) {
@@ -141,24 +166,38 @@
         <label class="check-row"><input type="checkbox" bind:checked={clearKey} /> 清除已保存的密钥</label>
       {/if}
       <label class="check-row"><input type="checkbox" bind:checked={hermes} /> 附带 X-Hermes-Session-Id（接入 Hermes API Server 时开启）</label>
-      <label>常用模型<textarea bind:value={models} rows="3" placeholder="每行一个模型 ID，保存后也可点击下方按钮自动拉取"></textarea></label>
+      <label>常用模型<textarea bind:value={models} rows="3" placeholder="每行一个模型 ID"></textarea></label>
+      <div class="provider-model-picker">
+        <label>添加模型
+          <input bind:value={modelQuery} maxlength={256} placeholder="筛选上游模型，或输入模型 ID" spellcheck={false}
+            onkeydown={(event) => { if (event.key === 'Enter' && !event.isComposing) event.preventDefault() }} />
+        </label>
+        <div class="row-actions">
+          <button class="button quiet compact" type="button" disabled={busy || !base.trim()} onclick={testConnection}>
+            <FlaskConical size={15} /> {busy ? '正在处理…' : '拉取上游模型'}
+          </button>
+          <button class="button quiet compact" type="button"
+            disabled={busy || !query || query.includes(',') || parsedModels.includes(query)} onclick={() => addModels([query])}>
+            <Plus size={15} /> 添加此模型 ID
+          </button>
+        </div>
+      </div>
 
-      {#if found.length}
-        <fieldset class="choice-list"><legend>拉取到的上游模型（{found.length}）</legend>
-          {#each found as model (model)}
+      {#if hasCatalog}
+        <fieldset class="choice-list"><legend>上游模型（{found.length}）</legend>
+          {#each available as model (model)}
             <label class="check-row">
-              <input type="checkbox" value={model} bind:group={picked} disabled={parsedModels.includes(model)} />
+              <input type="checkbox" checked={picked.includes(model)} disabled={parsedModels.includes(model)}
+                onchange={(event) => pickModel(model, event.currentTarget.checked)} />
               <span>{model}</span>{#if parsedModels.includes(model)}<small>已加入</small>{/if}
             </label>
+          {:else}
+            <p class="muted">{found.length ? '没有匹配的上游模型。' : '上游没有返回模型列表，可手动添加模型 ID。'}</p>
           {/each}
-          <button class="button quiet compact" type="button" disabled={!picked.length} onclick={addModels}>加入已选模型</button>
+          {#if found.length}
+            <button class="button quiet compact" type="button" disabled={busy || !picked.length} onclick={() => addModels(picked)}>加入已选模型</button>
+          {/if}
         </fieldset>
-      {/if}
-
-      {#if selected !== 'new'}
-        <button class="button quiet self-start" type="button" disabled={busy} onclick={testConnection} title="测试已保存的配置">
-          <FlaskConical size={15} /> 测试连接并拉取模型
-        </button>
       {/if}
       <SaveBar {workspace} {dirty} {busy} onSave={() => form?.requestSubmit()} onReset={() => edit(null)} />
     </form>
@@ -186,3 +225,8 @@
     {/each}
   </div>
 </div>
+
+<style>
+  .provider-model-picker { display: grid; gap: 6px; }
+  .provider-model-picker .row-actions { flex-wrap: wrap; }
+</style>

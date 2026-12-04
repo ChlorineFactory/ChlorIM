@@ -171,6 +171,8 @@ export function createChiorServer(options: ServerOptions = {}): ChiorServer {
               realtime.resolveBridgeRead(user.id, event)
             } else if (connection.runtime && event.type === 'git.exec.result') {
               realtime.resolveBridgeGit(user.id, event)
+            } else if (connection.runtime && event.type === 'models.list.result') {
+              realtime.resolveBridgeModels(user.id, event)
             } else if (connection.runtime) {
               engine.bridgeEvent(connection, event)
             } else {

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import type { Delta, RunStart } from '@chiorim/shared'
+import { discoverRuntimeModels } from '@chiorim/shared/runtime-models'
 import { agentSchema } from '../packages/bridge/src/config.js'
 import { drivers } from '../packages/bridge/src/drivers.js'
 
@@ -20,6 +21,12 @@ test('runs native agy in NDJSON mode, streams typed events and resumes with the 
     writeFileSync(fixture, `
 import assert from 'node:assert/strict'
 const args = process.argv.slice(2)
+if (args[0] === 'models') {
+  console.log('fixture-model-medium\\tFixture Model (Medium)');
+  console.log('fixture-model-high\\tFixture Model (High)');
+  console.log('orchestrator\\tOrchestrator (Neon)');
+  process.exit(0);
+}
 const resumed = args.includes('--conversation')
 assert.deepEqual(args, ['--output-format', 'stream-json', '--input-format', 'stream-json', '--mode', 'plan', '--model', 'fixture-model',
   ...(resumed ? ['--conversation', 'agy-session'] : []), '-p', ''])
@@ -41,6 +48,10 @@ event('result', { result: { conversation_id: 'agy-session', status: 'SUCCESS', r
     const config = agentSchema.parse({ name: 'test', token: 'chior_bot_' + '0'.repeat(64), cwd, driver: 'antigravity',
       model: 'fixture-model', permission_mode: 'readonly', env: { PATH: cwd, TEST_NODE: process.execPath, TEST_FIXTURE: fixture } })
     const deltas: Delta[] = []
+    expect(await discoverRuntimeModels('antigravity', { cwd, env: config.env })).toEqual({ default_model: null, models: [
+      { id: 'fixture-model', label: 'Fixture Model', reasoning_efforts: ['medium', 'high'] },
+      { id: 'orchestrator', label: 'Orchestrator (Neon)', reasoning_efforts: [] },
+    ] })
     const id = await drivers.antigravity.run(request, config, new AbortController().signal, delta => deltas.push(delta))
     expect(id).toBe('agy-session')
     expect(deltas).toEqual([

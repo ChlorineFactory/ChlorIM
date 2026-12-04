@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte'
   import {
     Activity, ArrowLeft, AtSign, Bell, BellOff, Bookmark, BookOpen, ChevronDown, Code2, FolderOpen, GitBranch, Inbox, Layers,
-    LayoutGrid, List, Menu as MenuIcon, MessageSquare, MessageSquarePlus, MoreHorizontal, PanelRightClose, PanelRightOpen,
+    LayoutGrid, List, Menu as MenuIcon, MessageSquare, MessageSquarePlus, MoreHorizontal,
     Pin, Plus, RotateCcw, Search, Settings2, Star, Terminal as TerminalIcon, UsersRound, X,
   } from 'lucide-svelte'
   import type { Attachment, NotifyLevel, Workspace as FolderGroup } from '@chiorim/shared'
@@ -64,7 +64,8 @@
   let shell = $state<HTMLDivElement>()
   let lastThreadReply: { channelId: string; threadId: string } | undefined
   let narrow = $state(false)
-  let rightToggle = $state<HTMLButtonElement>()
+  let membersToggle = $state<HTMLButtonElement>()
+  let pinsToggle = $state<HTMLButtonElement>()
   let mobileRightBack = $state<HTMLButtonElement>()
   let boardCardMode = $state(true)
   let dmSearch = $state('')
@@ -246,8 +247,9 @@
   }
 
   function closeRight() {
+    const returnFocus = workspace.rightMode === 'pins' ? pinsToggle : membersToggle
     workspace.closeRightPanel()
-    void tick().then(() => rightToggle?.focus())
+    void tick().then(() => returnFocus?.focus())
   }
 
   function openPanel(mode: RightPanelMode) {
@@ -257,11 +259,6 @@
   function toggleRightMode(mode: RightPanelMode) {
     if (workspace.rightMode === mode && openRight) closeRight()
     else openPanel(mode)
-  }
-
-  function toggleRight() {
-    if (openRight) closeRight()
-    else openPanel(workspace.canOpenRightPanel(workspace.rightMode) ? workspace.rightMode : 'members')
   }
 
   async function launchDm(id: string) {
@@ -381,16 +378,15 @@
             <Search size={16} />
           </button>
 
-          <button type="button" class="icon-button badge-button" class:active-icon={openRight && workspace.rightMode === 'pins'}
-            title="置顶消息" aria-label="置顶消息" onclick={() => toggleRightMode('pins')}>
+          <button type="button" class="icon-button badge-button" bind:this={pinsToggle} class:active-icon={openRight && workspace.rightMode === 'pins'}
+            title="置顶消息" aria-label="置顶消息" aria-expanded={openRight && workspace.rightMode === 'pins'} onclick={() => toggleRightMode('pins')}>
             <Pin size={16} />
             {#if channel.pinned_count > 0}<span>{channel.pinned_count}</span>{/if}
           </button>
 
-          <button type="button" class="icon-button right-toggle" bind:this={rightToggle} title="切换右栏" aria-label="切换右侧栏"
-            aria-expanded={openRight} onclick={toggleRight}>
-            {#if workspace.rightOpen}<PanelRightClose size={17} class="desktop-panel-icon" />{:else}<PanelRightOpen size={17} class="desktop-panel-icon" />{/if}
-            <UsersRound size={17} class="mobile-panel-icon" />
+          <button type="button" class="icon-button" bind:this={membersToggle} class:active-icon={openRight && workspace.rightMode === 'members'}
+            title="频道成员" aria-label="频道成员" aria-expanded={openRight && workspace.rightMode === 'members'} onclick={() => toggleRightMode('members')}>
+            <UsersRound size={17} />
           </button>
 
           <Menu items={moreItems} label="更多频道操作">

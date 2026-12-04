@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { parse, stringify } from 'yaml'
 import { z } from 'zod'
-import { driverSchema, httpUrlSchema, usernameSchema } from '@chiorim/shared'
+import { driverSchema, httpUrlSchema, runtimeModelCatalogSchema, usernameSchema } from '@chiorim/shared'
 
 export const defaultConfig = join(homedir(), '.chiorim', 'bridge.yaml')
 export const permissionMode = z.enum(['readonly', 'default', 'auto'])
@@ -26,6 +26,7 @@ export const agentSchema = z.object({
   endpoint: httpUrlSchema.optional(),
   api_key: z.string().optional(),
   model: z.string().min(1).optional(),
+  models: runtimeModelCatalogSchema.shape.models.optional(),
   command: z.string().min(1).optional(),
   args: z.array(z.string()).default([]),
 })

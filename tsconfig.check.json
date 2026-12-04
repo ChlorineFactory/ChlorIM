@@ -5,6 +5,9 @@
     "paths": {
       "@chiorim/shared": [
         "./packages/shared/src/index.ts"
+      ],
+      "@chiorim/shared/runtime-models": [
+        "./packages/shared/src/runtime-models.ts"
       ]
     }
   },

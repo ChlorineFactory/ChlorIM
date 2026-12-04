@@ -4,7 +4,8 @@ import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, r
 import { homedir, hostname } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import type { BridgeFsList, BridgeRuntime, Delta, LocalAgentStatus, LocalDriverName, PermissionMode, RunStart, ToolCall } from '@chiorim/shared'
+import type { BridgeFsList, BridgeRuntime, Delta, LocalAgentStatus, LocalDriverName, PermissionMode, RunStart, RuntimeModelCatalog, ToolCall } from '@chiorim/shared'
+import { discoverRuntimeModels } from '@chiorim/shared/runtime-models'
 import type { BotRow } from './db.js'
 import { ApiFailure } from './errors.js'
 
@@ -206,8 +207,10 @@ async function runCodex(
   const sandbox = permissionMode === 'readonly' ? 'read-only' : 'workspace-write'
   const approval = permissionMode === 'auto' ? 'never' : 'on-request'
   const args = ['--ask-for-approval', approval, 'exec', '--sandbox', sandbox, '--skip-git-repo-check', '--json']
-  if (model) args.push('-m', model)
+  if (model && !request.model) args.push('-m', model)
   if (request.external_session_id) args.push('resume', sessionArgument(request.external_session_id))
+  if (request.model) args.push(`--model=${request.model}`)
+  if (request.reasoning_effort) args.push('-c', `model_reasoning_effort="${request.reasoning_effort}"`)
   args.push('-')
   let session: string | undefined
   let done = false
@@ -242,7 +245,9 @@ async function runClaude(
 ) {
   const permission = { readonly: 'plan', default: 'default', auto: 'acceptEdits' }[permissionMode]
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', permission]
-  if (model) args.push('--model', model)
+  if (request.model) args.push(`--model=${request.model}`)
+  else if (model) args.push('--model', model)
+  if (request.reasoning_effort) args.push('--effort', request.reasoning_effort)
   if (request.external_session_id) args.push('--resume', sessionArgument(request.external_session_id))
   let session: string | undefined
   let result = false
@@ -320,7 +325,9 @@ async function runAntigravity(
 ) {
   const mode = { readonly: 'plan', default: 'accept-edits', auto: 'auto' }[permissionMode]
   const args = ['--output-format', 'stream-json', '--input-format', 'stream-json', '--mode', mode]
-  if (model) args.push('--model', model)
+  if (request.model) args.push(`--model=${request.model}`)
+  else if (model) args.push('--model', model)
+  if (request.reasoning_effort) args.push('--effort', request.reasoning_effort)
   if (request.external_session_id) args.push('--conversation', sessionArgument(request.external_session_id))
   args.push('-p', '')
   const input = JSON.stringify({ event: 'user', message: { content: conversationPrompt(request) } }) + '\n'
@@ -614,7 +621,30 @@ export function createLocalRunner(options: LocalAgentOptions = {}) {
       cwd,
       allowed_roots: allowedRoots(),
       version: 'local',
+      session_model_options: true,
     }
+  }
+
+  const modelCatalogs = new Map<string, { expires: number; result: Promise<RuntimeModelCatalog | null> }>()
+
+  function listModels(bot: BotRow, workDir?: string | null) {
+    if (!enabled || bot.mode !== 'local') return Promise.resolve(null)
+    const driver = runtimeMeta(bot)?.driver as LocalDriverName | undefined
+    if (!driver) return Promise.resolve(null)
+    let cwd: string
+    try { cwd = resolveDir(workDir, bot.local_cwd) } catch { return Promise.resolve(null) }
+    const env = withAugmentedPath(mergedEnv())
+    const executable = resolveExecutable(DRIVER_BINARIES[driver], env)
+    if (!executable) return Promise.resolve(null)
+    const key = JSON.stringify([driver, cwd, executable])
+    const now = Date.now()
+    const cached = modelCatalogs.get(key)
+    if (cached && cached.expires > now) return cached.result
+    const result = discoverRuntimeModels(driver, { cwd, env, executable }).catch(() => null)
+    modelCatalogs.set(key, { expires: now + 30_000, result })
+    if (modelCatalogs.size > 64) modelCatalogs.delete(modelCatalogs.keys().next().value!)
+    void result.then(value => { if (!value && modelCatalogs.get(key)?.result === result) modelCatalogs.delete(key) })
+    return result
   }
 
   async function run(
@@ -643,7 +673,7 @@ export function createLocalRunner(options: LocalAgentOptions = {}) {
 
   return {
     enabled, allowedRoots, defaultCwd, homeDir, resolveDir, listFs, mkdir, removeDir, cloneRepo,
-    status, runtimeMeta, run, setServerUrl, tokenForBot, botIdForToken,
+    status, runtimeMeta, listModels, run, setServerUrl, tokenForBot, botIdForToken,
   }
 }
 

@@ -8,6 +8,16 @@ export const boardPrioritySchema = z.enum(['p0', 'p1', 'p2'])
 export const searchHasFilterSchema = z.enum(['image', 'audio', 'video', 'file', 'link'])
 export const channelTypeSchema = z.enum(['public', 'private', 'dm', 'board'])
 export const providerTypeSchema = z.enum(['openai_compat', 'anthropic', 'gemini'])
+export const reasoningEffortSchema = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/)
+export const modelIdSchema = z.string().trim().min(1).max(256).regex(/^[^\x00-\x1f\x7f]+$/)
+export const runtimeModelSchema = z.object({
+  id: modelIdSchema, label: z.string().trim().min(1).max(256),
+  reasoning_efforts: z.array(reasoningEffortSchema).max(20),
+  route: z.object({ provider: modelIdSchema, model: modelIdSchema }).optional(),
+})
+export const runtimeModelCatalogSchema = z.object({
+  default_model: modelIdSchema.nullable(), models: z.array(runtimeModelSchema).max(1000),
+})
 export const botModeSchema = z.enum(['provider', 'local', 'bridge'])
 export const triggerPolicySchema = z.enum(['mention', 'always', 'dm_only'])
 export const driverSchema = z.enum(['claude-code', 'codex', 'hermes', 'antigravity', 'custom'])
@@ -49,6 +59,7 @@ export const runtimeSchema = z.object({
   cwd: z.string().max(4096).optional(),
   allowed_roots: z.array(z.string().max(4096)).max(64).optional(),
   version: z.string().max(128).optional(),
+  session_model_options: z.boolean().optional(),
 })
 export const bridgeFsEntrySchema = z.object({
   name: z.string().min(1).max(255),
@@ -641,6 +652,9 @@ export type LocalDriverName = z.infer<typeof localDriverSchema>
 export type PermissionMode = z.infer<typeof permissionModeSchema>
 export type LocalAgentStatus = z.infer<typeof localAgentStatusSchema>
 export type Provider = z.infer<typeof providerSchema>
+export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>
+export type RuntimeModel = z.infer<typeof runtimeModelSchema>
+export type RuntimeModelCatalog = z.infer<typeof runtimeModelCatalogSchema>
 export type Bot = z.infer<typeof botSchema>
 export type Invite = z.infer<typeof inviteSchema>
 export type SessionInfo = z.infer<typeof sessionInfoSchema>

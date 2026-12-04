@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { ArrowUp, AtSign, BarChart3, CalendarClock, Clock, Code2, Lock, MoreHorizontal, Paperclip, Quote, Smile, Sparkles, Terminal, Trash2, X } from 'lucide-svelte'
+  import { ArrowUp, AtSign, BarChart3, CalendarClock, Clock, Code2, Lock, MoreHorizontal, Paperclip, Quote, SlidersHorizontal, Smile, Sparkles, Terminal, Trash2, X } from 'lucide-svelte'
   import { sendMessageSchema } from '@chiorim/shared'
   import type { Attachment as FileAttachment, Member, ScheduledMessage, Sticker } from '@chiorim/shared'
   import { createScheduledMessage, deleteScheduledMessage, errorText, listScheduledMessages, upload } from '$lib/api'
@@ -14,6 +14,7 @@
   import EmojiPicker from './EmojiPicker.svelte'
   import Menu from './Menu.svelte'
   import type { MenuItem } from './Menu.svelte'
+  import SessionModelDialog from './SessionModelDialog.svelte'
 
   let { workspace, channel, thread = null, placeholder, preview }: {
     workspace: Workspace; channel: string; thread?: string | null; placeholder: string; preview: (file: FileAttachment) => void
@@ -28,6 +29,8 @@
   const currentChannel = $derived(workspace.channels.find(c => c.id === channel))
   const canSend = $derived(workspace.hasPerm('send_messages', currentChannel))
   const canAttach = $derived(workspace.hasPerm('attach_files', currentChannel))
+  const canPickModel = $derived(workspace.hasPerm('trigger_bots', currentChannel)
+    && workspace.roomMembers.some(member => member.kind === 'bot' && !member.disabled))
   const isArchived = $derived(Boolean(currentChannel?.archived_at))
   const slowModeSec = $derived(currentChannel?.slow_mode_seconds ?? 0)
 
@@ -47,6 +50,7 @@
   let scheduleAt = $state('')
   let scheduledList = $state<ScheduledMessage[]>([])
   let scheduleBusy = $state(false)
+  let modelScope = $state('')
 
   $effect(() => scheduleOpen ? workspace.registerFloatingLayer(() => { scheduleOpen = false }) : undefined)
 
@@ -439,6 +443,10 @@
           </button>
         {/snippet}
       </Menu>
+      {#if canPickModel}
+        <button class="button quiet composer-model-button" type="button" title="会话模型与思考" aria-haspopup="dialog"
+          onclick={() => { modelScope = key }}><SlidersHorizontal size={14} /> 模型与思考</button>
+      {/if}
       {#if slowModeSec > 0}
         <span class="slow-mode-pill" title={`慢速模式：每 ${slowModeSec} 秒可发言 1 次`}><Clock size={11} /> {slowModeSec}s</span>
       {/if}
@@ -449,6 +457,9 @@
       void attach(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''
     }} />
   </form>
+  {#if modelScope === key}
+    {#key key}<SessionModelDialog {workspace} {channel} {thread} close={() => { modelScope = '' }} />{/key}
+  {/if}
   {#if focused && !draft.text && !draft.attachments.length && !codeQuotes.length}
     <p class="composer-shortcut-hint">
       {workspace.enterSends ? 'Enter 发送 · Shift+Enter 换行' : 'Ctrl/⌘+Enter 发送 · Enter 换行'} · / 命令 · @ 提及

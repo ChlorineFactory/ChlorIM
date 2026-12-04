@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { WebSocket } from 'ws'
 import { bridgeDownSchema, bridgeUpSchema } from '@chiorim/shared'
 import type { BridgeUp, RunStart } from '@chiorim/shared'
+import { discoverRuntimeModels } from '@chiorim/shared/runtime-models'
 import { expandHome, readConfig, resolvedAgent, writePrivate } from './config.js'
 import type { BridgePaths } from './config.js'
 import { drivers } from './drivers.js'
@@ -68,6 +69,8 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
   let timer: NodeJS.Timeout | undefined
   let failures = 0
   let activity = Date.now()
+  const pythonRunner = config.driver === 'antigravity' && config.env.CHIOR_ANTIGRAVITY_BACKEND === 'python'
+  const providesModels = Boolean(config.models) || (config.driver !== 'custom' && !pythonRunner)
 
   function send(ws: WebSocket, event: BridgeUp) {
     if (socket !== ws || ws.readyState !== WebSocket.OPEN) return
@@ -75,6 +78,21 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
     const parsed = bridgeUpSchema.safeParse(event)
     if (!parsed.success) throw new Error('Driver emitted an invalid event')
     ws.send(JSON.stringify(parsed.data), error => { if (error) ws.terminate() })
+  }
+
+  async function listModels(ws: WebSocket, requestId: string, workDir?: string) {
+    try {
+      const cwd = resolveRunCwd(workDir)
+      const catalog = config.models ? { default_model: config.model ?? null, models: config.models }
+        : config.driver === 'custom' || pythonRunner ? null
+          : await discoverRuntimeModels(config.driver, {
+            cwd, env: { ...process.env, ...config.env }, endpoint: config.endpoint, apiKey: config.api_key,
+          })
+      if (catalog && config.model) catalog.default_model = config.model
+      send(ws, { type: 'models.list.result', request_id: requestId, catalog })
+    } catch {
+      send(ws, { type: 'models.list.result', request_id: requestId, catalog: null })
+    }
   }
 
   const SKIP_DIRS = new Set(['.git', 'node_modules', '.pnpm-store', '.svelte-kit', '__pycache__', '.DS_Store', '.Trash'])
@@ -313,7 +331,8 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
             driver: config.driver,
             cwd: config.cwd,
             allowed_roots: effectiveRoots(),
-            version: '0.7.0',
+            version: '0.8.0',
+            session_model_options: providesModels,
           })
           connected = true
           lastError = undefined
@@ -342,6 +361,8 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
           tasks.get(event.run_id)?.controller.abort()
         } else if (connected && event.type === 'run.start') {
           execute(ws, event)
+        } else if (connected && event.type === 'models.list') {
+          void listModels(ws, event.request_id, event.work_dir)
         } else if (connected && event.type === 'fs.list') {
           handleFsList(ws, event.request_id, event.path)
         } else if (connected && event.type === 'fs.tree') {

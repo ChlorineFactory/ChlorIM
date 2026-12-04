@@ -12,12 +12,14 @@ import type { ChannelRow, MessageRow } from './db.js'
 import { body, fail, parse } from './errors.js'
 import { registerDiscovery } from './discovery.js'
 import { registerCommands } from './commands.js'
+import { registerSessionModels } from './session-models.js'
 import type { App, Services } from './app.js'
 
 export function registerChat(app: App, services: Services) {
   const { db, chat, realtime, engine, push, imBridge, permissions, inbox } = services
   registerDiscovery(app, services)
   registerCommands(app, services)
+  registerSessionModels(app, services)
 
   function manageMessage(user: User, messageId: string) {
     const row = chat.messageRow(messageId)

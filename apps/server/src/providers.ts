@@ -1,5 +1,5 @@
-import { readSse } from '@chiorim/shared'
-import type { ContextEntry, Delta } from '@chiorim/shared'
+import { anthropicThinkingMode, geminiThinkingMode, readSse } from '@chiorim/shared'
+import type { ContextEntry, Delta, RunStart } from '@chiorim/shared'
 import type { BotRow, ProviderRow } from './db.js'
 import type { VisionImage } from './vision.js'
 
@@ -21,7 +21,7 @@ type WireEvent = {
 
 export type ProviderUsage = { input_tokens: number; output_tokens: number }
 
-function headersFor(provider: ProviderRow, key: string): Record<string, string> {
+function headersFor(provider: Pick<ProviderRow, 'type'>, key: string): Record<string, string> {
   if (provider.type === 'anthropic') return { 'x-api-key': key, 'anthropic-version': '2023-06-01' }
   if (provider.type === 'gemini') return { 'x-goog-api-key': key }
   return key ? { Authorization: `Bearer ${key}` } : {}
@@ -30,8 +30,11 @@ function headersFor(provider: ProviderRow, key: string): Record<string, string> 
 export async function* runProvider(
   provider: ProviderRow, key: string, bot: BotRow, context: ContextEntry[], scope: string, signal: AbortSignal,
   channelContext = '', images: VisionImage[] = [], onUsage?: (usage: ProviderUsage) => void,
+  options?: Pick<RunStart, 'model' | 'reasoning_effort'>,
 ): AsyncGenerator<Delta> {
-  if (!bot.model) throw new Error('No model configured')
+  const model = options?.model ?? bot.model
+  const effort = options?.reasoning_effort
+  if (!model) throw new Error('No model configured')
   const headers = { ...headersFor(provider, key), 'Content-Type': 'application/json' }
   const transcript = context.map(contextLine).join('\n')
   const system = [bot.system_prompt, channelContext].filter(Boolean).join('\n\n')
@@ -39,13 +42,17 @@ export async function* runProvider(
   let url: string
   let payload: unknown
   switch (provider.type) {
-    case 'openai_compat':
+    case 'openai_compat': {
       url = append(provider.base_url, '/chat/completions')
-      if (provider.hermes_session_header || /hermes/i.test(provider.base_url)) {
+      const hermes = provider.hermes_session_header || /hermes/i.test(provider.base_url)
+      if (hermes) {
         Object.assign(headers, { 'X-Hermes-Session-Id': scope })
       }
+      const settings = effort
+        ? hermes ? { model_options: { reasoning_effort: effort } } : { reasoning_effort: effort }
+        : { temperature: bot.temperature }
       payload = {
-        model: bot.model, stream: true, temperature: bot.temperature,
+        model, stream: true, ...settings,
         messages: [
           ...(system ? [{ role: 'system', content: system }] : []),
           { role: 'user', content: images.length ? [text, ...images.map(image => ({
@@ -54,11 +61,15 @@ export async function* runProvider(
         ],
       }
       break
-    case 'anthropic':
+    }
+    case 'anthropic': {
       url = append(provider.base_url, '/messages')
-      // Anthropic user content is required even for attachment-only messages.
+      const mode = effort && anthropicThinkingMode(model)
+      const budget = effort === 'low' ? 1024 : effort === 'medium' ? 4096 : 6144
       payload = {
-        model: bot.model, stream: true, max_tokens: 8192,
+        model, stream: true, max_tokens: 8192,
+        ...(mode === 'adaptive' ? { thinking: { type: 'adaptive' }, output_config: { effort } }
+          : mode === 'enabled' ? { thinking: { type: 'enabled', budget_tokens: budget } } : {}),
         system: system || undefined,
         messages: [{ role: 'user', content: images.length ? [
           ...images.map(image => ({ type: 'image', source: { type: 'base64', media_type: image.mime, data: image.base64 } })),
@@ -66,16 +77,26 @@ export async function* runProvider(
         ] : transcript }],
       }
       break
-    case 'gemini':
-      url = `${withoutSlash(provider.base_url)}/models/${encodeURIComponent(bot.model.replace(/^models\//, ''))}:streamGenerateContent?alt=sse`
+    }
+    case 'gemini': {
+      url = `${withoutSlash(provider.base_url)}/models/${encodeURIComponent(model.replace(/^models\//, ''))}:streamGenerateContent?alt=sse`
+      const mode = effort && geminiThinkingMode(model)
+      const budget = effort === 'low' ? 1024 : effort === 'medium' ? 4096 : 8192
       payload = {
         systemInstruction: system ? { parts: [{ text: system }] } : undefined,
         contents: [{ role: 'user', parts: [{ text: transcript }, ...images.map(image => ({
           inlineData: { mimeType: image.mime, data: image.base64 },
         }))] }],
-        generationConfig: { temperature: bot.temperature },
+        generationConfig: {
+          temperature: bot.temperature,
+          ...(mode && effort ? { thinkingConfig: {
+            includeThoughts: true,
+            ...(mode === 'level' ? { thinkingLevel: effort.toUpperCase() } : { thinkingBudget: budget }),
+          } } : {}),
+        },
       }
       break
+    }
   }
   const response = await fetch(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
@@ -117,7 +138,7 @@ export async function* runProvider(
   if (provider.type === 'anthropic' && !completed) throw new Error('Upstream closed the stream early')
 }
 
-export async function testProvider(provider: ProviderRow, key: string): Promise<string[]> {
+export async function testProvider(provider: Pick<ProviderRow, 'type' | 'base_url'>, key: string): Promise<string[]> {
   const base = withoutSlash(provider.base_url).replace(/\/(?:chat\/completions|messages|models)$/, '')
   const response = await fetch(`${base}/models`, {
     headers: headersFor(provider, key), signal: AbortSignal.timeout(8000), redirect: 'error',

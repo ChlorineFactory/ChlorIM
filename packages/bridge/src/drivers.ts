@@ -47,7 +47,7 @@ async function runUnified(command: string, args: string[], request: RunStart, co
 const custom: AgentDriver = {
   async run(request, config, signal, emit) {
     if (!config.command) throw new Error('Custom driver needs a command in bridge.yaml')
-    return runUnified(config.command, config.args, request, config, signal, emit)
+    return runUnified(config.command, config.args, { ...request, model: request.model ?? config.model }, config, signal, emit)
   },
 }
 
@@ -62,7 +62,9 @@ const hermes: AgentDriver = {
         ...(config.api_key ? { Authorization: `Bearer ${config.api_key}` } : {}),
       },
       body: JSON.stringify({
-        model: config.model ?? 'hermes-agent', stream: true,
+        model: request.model ?? config.model ?? 'hermes-agent', stream: true,
+        ...(request.model_provider ? { provider: request.model_provider } : {}),
+        ...(request.reasoning_effort ? { model_options: { reasoning_effort: request.reasoning_effort } } : {}),
         messages: [{ role: 'user', content: conversationPrompt(request) }],
       }),
     })
@@ -100,12 +102,14 @@ const antigravity: AgentDriver = {
   async run(request, config, signal, emit) {
     const python = () => runUnified('python3',
       [fileURLToPath(new URL('../runners/antigravity_runner.py', import.meta.url)), config.permission_mode],
-      request, config, signal, emit)
+      { ...request, model: request.model ?? config.model }, config, signal, emit)
     if (config.env.CHIOR_ANTIGRAVITY_BACKEND === 'python') return python()
 
     const mode = { readonly: 'plan', default: 'accept-edits', auto: 'auto' }[config.permission_mode]
     const args = ['--output-format', 'stream-json', '--input-format', 'stream-json', '--mode', mode]
-    if (config.model) args.push('--model', config.model)
+    if (request.model) args.push(`--model=${request.model}`)
+    else if (config.model) args.push('--model', config.model)
+    if (request.reasoning_effort) args.push('--effort', request.reasoning_effort)
     if (request.external_session_id) args.push('--conversation', sessionArgument(request.external_session_id))
     args.push('-p', '')
     const input = JSON.stringify({ event: 'user', message: { content: conversationPrompt(request) } }) + '\n'
@@ -159,7 +163,9 @@ const claude: AgentDriver = {
   async run(request, config, signal, emit) {
     const permission = { readonly: 'plan', default: 'default', auto: 'acceptEdits' }[config.permission_mode]
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', permission]
-    if (config.model) args.push('--model', config.model)
+    if (request.model) args.push(`--model=${request.model}`)
+    else if (config.model) args.push('--model', config.model)
+    if (request.reasoning_effort) args.push('--effort', request.reasoning_effort)
     if (request.external_session_id) args.push('--resume', sessionArgument(request.external_session_id))
     let session: string | undefined
     let result = false
@@ -237,8 +243,10 @@ const codex: AgentDriver = {
     const sandbox = config.permission_mode === 'readonly' ? 'read-only' : 'workspace-write'
     const approval = config.permission_mode === 'auto' ? 'never' : 'on-request'
     const args = ['--ask-for-approval', approval, 'exec', '--sandbox', sandbox, '--skip-git-repo-check', '--json']
-    if (config.model) args.push('-m', config.model)
+    if (config.model && !request.model) args.push('-m', config.model)
     if (request.external_session_id) args.push('resume', sessionArgument(request.external_session_id))
+    if (request.model) args.push(`--model=${request.model}`)
+    if (request.reasoning_effort) args.push('-c', `model_reasoning_effort="${request.reasoning_effort}"`)
     args.push('-')
     let session: string | undefined
     let done = false

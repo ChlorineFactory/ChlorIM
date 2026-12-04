@@ -5,7 +5,7 @@ import type SQLite from 'better-sqlite3'
 import type { BetterSQLite3Database, drizzle as BetterDrizzle } from 'drizzle-orm/better-sqlite3'
 import { index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
-import type { BoardPriority, BoardStage, BoardStatus, BridgeRuntime, ChannelPermission, DriverName, MessageBlock, NotifyLevel, PermissionMode, PresenceStatus } from '@chiorim/shared'
+import type { BoardPriority, BoardStage, BoardStatus, BridgeRuntime, ChannelPermission, DriverName, MessageBlock, NotifyLevel, PermissionMode, PresenceStatus, ReasoningEffort } from '@chiorim/shared'
 
 export const users = sqliteTable('users', {
   id: text().primaryKey(), kind: text({ enum: ['human', 'bot'] }).notNull(),
@@ -115,6 +115,13 @@ export const botSessions = sqliteTable('bot_sessions', {
   bot_id: text().notNull().references(() => bots.user_id, { onDelete: 'cascade' }),
   scope_key: text().notNull(), external_session_id: text().notNull(), updated_at: integer().notNull(),
 }, t => [primaryKey({ columns: [t.bot_id, t.scope_key] })])
+export const sessionModels = sqliteTable('session_models', {
+  user_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  bot_id: text().notNull().references(() => bots.user_id, { onDelete: 'cascade' }),
+  channel_id: text().notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  thread_root_id: text().references(() => messages.id, { onDelete: 'cascade' }),
+  scope_key: text().notNull(), model: text(), reasoning_effort: text().$type<ReasoningEffort>(),
+}, t => [primaryKey({ columns: [t.user_id, t.scope_key, t.bot_id] })])
 export const channelPins = sqliteTable('channel_pins', {
   channel_id: text().notNull().references(() => channels.id, { onDelete: 'cascade' }),
   message_id: text().notNull().references(() => messages.id, { onDelete: 'cascade' }),
@@ -772,6 +779,17 @@ CREATE VIRTUAL TABLE messages_fts USING fts5(
   tokenize = 'unicode61'
 );
 INSERT INTO messages_fts(message_id, content) SELECT id, content FROM messages WHERE content <> '';
+`, `
+CREATE TABLE session_models (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  bot_id TEXT NOT NULL REFERENCES bots(user_id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  thread_root_id TEXT REFERENCES messages(id) ON DELETE CASCADE,
+  scope_key TEXT NOT NULL,
+  model TEXT,
+  reasoning_effort TEXT,
+  PRIMARY KEY (user_id, scope_key, bot_id)
+);
 `]
 
 export type Database = BetterSQLite3Database

@@ -27,6 +27,20 @@ async def run(request, permission):
     save_dir = Path(os.environ["CHIOR_BRIDGE_AGENT_STATE"]) / session_scope
     save_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     options = {"save_dir": str(save_dir), "workspaces": [str(Path.cwd())]}
+    model = request.get("model")
+    effort = request.get("reasoning_effort")
+    if effort:
+        if effort == "max":
+            emit("error", error="The Antigravity Python SDK supports up to xhigh effort. Use the Antigravity CLI for max.")
+            return
+        options["model"] = types.ModelTarget(
+            name=model,
+            endpoint=types.GeminiAPIEndpoint(options=types.GeminiModelOptions(
+                thinking_level=types.ThinkingLevel(effort),
+            )),
+        )
+    elif model:
+        options["model"] = model
     external = request.get("external_session_id")
     if external:
         if not isinstance(external, str) or not external.replace("-", "").isalnum() or len(external) > 128:

@@ -5,9 +5,9 @@ import {
   bridgeDeviceSchema, bridgeFsListSchema, channelFileSchema, channelPermissionOverwriteSchema, channelPermissionSchema, channelSchema,
   codeFileResponseSchema, codeQuoteBlockSchema, codeTreeResponseSchema, displayNameSchema, driverSchema, gitCommitResponseSchema,
   gitDiffResponseSchema, gitStatusResponseSchema, idSchema, imBridgeSchema, imPlatformSchema, inboxItemSchema, inviteSchema,
-  localAgentStatusSchema, memberSchema, memorySchema, messageEditSchema, messageReminderSchema, messageSchema, notifyLevelSchema,
+  localAgentStatusSchema, memberSchema, memorySchema, messageEditSchema, messageReminderSchema, messageSchema, modelIdSchema, notifyLevelSchema,
   opsLogEntrySchema, opsOverviewSchema, permissionModeSchema, policyActionSchema, policyRuleSchema, presenceStatusSchema,
-  providerSchema, providerTypeSchema, pushSubscriptionInfoSchema, reactionSummarySchema, readReceiptSchema, roleSchema,
+  providerSchema, providerTypeSchema, pushSubscriptionInfoSchema, reactionSummarySchema, readReceiptSchema, reasoningEffortSchema, roleSchema, runtimeModelSchema,
   scheduledMessageSchema, searchHasFilterSchema, searchHitSchema, sessionInfoSchema, skillSchema,
   skillScopeSchema, stickerSchema, systemVersionSchema, timestampSchema, triggerPolicySchema, usageSummarySchema,
   usernameSchema, userSchema, webhookSchema, workDirSchema, workspaceSchema,
@@ -163,6 +163,25 @@ export const providerCreateSchema = z.object({
   hermes_session_header: z.boolean().default(false),
 })
 export const providerPatchSchema = providerCreateSchema.partial()
+export const providerDiscoverySchema = providerCreateSchema.pick({ type: true, base_url: true }).extend({
+  api_key: providerCreateSchema.shape.api_key.removeDefault().optional(),
+  provider_id: idSchema.optional(),
+})
+export const sessionModelSelectionSchema = z.object({
+  model: modelIdSchema.nullable(), reasoning_effort: reasoningEffortSchema.nullable(),
+})
+export const sessionModelOptionSchema = z.object({
+  bot_id: idSchema, display_name: z.string(), username: usernameSchema,
+  default_model: z.string().nullable(), models: z.array(z.string()),
+  provider_type: providerTypeSchema.nullable(), driver: driverSchema.nullable(),
+  runtime_models: z.array(runtimeModelSchema),
+  catalog_status: z.enum(['ready', 'unloaded', 'offline', 'unavailable', 'unsupported']),
+  selection: sessionModelSelectionSchema,
+})
+export const sessionModelOptionsSchema = z.array(sessionModelOptionSchema)
+export const sessionModelUpdateSchema = sessionModelSelectionSchema.extend({ thread_root_id: idSchema.nullable().optional() })
+export type SessionModelOption = z.infer<typeof sessionModelOptionSchema>
+export type SessionModelSelection = z.infer<typeof sessionModelSelectionSchema>
 const botSettings = {
   trigger_policy: triggerPolicySchema.optional(), provider_id: idSchema.nullable().optional(),
   model: z.string().trim().min(1).max(256).nullable().optional(),

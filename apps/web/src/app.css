@@ -456,7 +456,11 @@ code, pre { font-family: var(--mono); }
   content-visibility: auto; contain-intrinsic-size: auto 64px;
 }
 .message-row:not(.grouped) { margin-top: 4px; }
-.message-row:hover, .message-row:focus-within { background: var(--hover); }
+.message-row:hover, .message-row:focus-within {
+  background: var(--hover);
+  content-visibility: visible;
+  z-index: 1;
+}
 .message-row.highlighted { animation: flashRow 2.4s ease-out; border-left-color: var(--accent); }
 .message-row.grouped { padding-top: 1px; padding-bottom: 2px; }
 .message-row.thread-root { padding: 7px 10px 9px; }
@@ -478,7 +482,7 @@ code, pre { font-family: var(--mono); }
 .pin-indicator { color: var(--amber); }
 
 .message-actions {
-  position: absolute; top: -11px; right: 18px; display: flex; gap: 1px; z-index: 2;
+  position: absolute; top: 0; right: 18px; display: flex; gap: 1px; z-index: 2;
   opacity: 0; pointer-events: none; padding: 2px; border-radius: 6px;
   border: 1px solid var(--stroke-strong); background: var(--card); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
 }
@@ -617,6 +621,7 @@ code, pre { font-family: var(--mono); }
 .composer textarea::placeholder { color: var(--muted); }
 .composer-controls { position: relative; display: flex; align-items: center; gap: 2px; padding: 3px 6px 5px; }
 .composer-controls .icon-button { width: 27px; height: 26px; }
+.composer-model-button { flex: none; white-space: nowrap; min-height: 27px; padding: 0 6px; font-size: 11px; }
 .send-button {
   display: inline-grid; place-items: center; width: 28px; height: 26px; margin-left: auto;
   background: var(--primary-bg); color: var(--primary-fg); border-radius: 5px;
@@ -911,7 +916,7 @@ dialog.search-dialog { width: min(600px, calc(100vw - 24px)); max-height: min(74
 .toast.success svg:first-child { color: var(--green-text); }
 .toast.error { border-color: rgba(220, 38, 38, 0.45); color: var(--red-text); }
 
-.mobile-only, .mobile-panel-icon, .drawer-shade, .mobile-message-more { display: none; }
+.mobile-only, .drawer-shade, .mobile-message-more { display: none; }
 
 /* Workbench Drawers (Code, Git Diff, Terminal) */
 .discord-shell.has-workbench { grid-template-columns: 268px minmax(0, 1fr) 480px; }
@@ -1299,8 +1304,6 @@ button.read-receipt { cursor: pointer; }
   .right-panel.mobile-visible { display: flex; position: fixed; inset: 0; z-index: 12; border: 0; }
   .panel-header .right-panel-back { display: inline-grid; }
   .panel-header .right-panel-close { display: none; }
-  .desktop-panel-icon { display: none; }
-  .mobile-panel-icon { display: block; }
 }
 @media (max-width: 720px) {
   dialog.settings-dialog, .lazy-card.settings-size { width: 100%; max-width: none; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; }
@@ -1708,6 +1711,7 @@ button.read-receipt { cursor: pointer; }
   .nav-heading { min-height: 40px; }
   .message-row:has(.mobile-message-more) { padding-inline-end: 52px; min-height: 44px; }
   .composer-controls, .dialog-header { gap: 4px; }
+  .composer-model-button { min-height: 40px; }
 }
 
 @media (max-width: 420px) {

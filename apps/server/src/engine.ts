@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { and, asc, eq, inArray } from 'drizzle-orm'
+import { providerReasoningEfforts } from '@chiorim/shared'
 import type { BridgeUp, Delta, Message, MessageBlock, PromptBlock, RunStart, ToolCall, User } from '@chiorim/shared'
 import { MAX_BOT_HOPS, publicUser } from './chat.js'
 import type { createChat } from './chat.js'
@@ -18,6 +19,7 @@ import type { PushService } from './push.js'
 import { writeSocket } from './realtime.js'
 import type { BridgeConnection, createRealtime } from './realtime.js'
 import type { createSecretBox } from './security.js'
+import { conversationScope, runtimeSelectionAvailable, sessionModelSelection } from './session-models.js'
 import { visionImages } from './vision.js'
 
 export { MAX_BOT_HOPS } from './chat.js'
@@ -49,6 +51,7 @@ type Run = {
   history: MessageRow[]
   hops: number
   model: string | null
+  checkRuntimeModel: boolean
   promptChars: number
   inputTokens: number
   outputTokens: number
@@ -288,7 +291,7 @@ export function createEngine(
   async function stream(run: Run, bot: typeof bots.$inferSelect) {
     try {
       const provider = bot.provider_id ? db.select().from(providers).where(eq(providers.id, bot.provider_id)).get() : undefined
-      if (!provider || !bot.model) return finish(run, 'error', 'A provider and model are required')
+      if (!provider || !(run.request.model ?? bot.model)) return finish(run, 'error', 'A provider and model are required')
       const signal = run.controller.signal
       const images = await visionImages(dataDir, run.history, signal)
       // Release large history/context buffers once handed off to the upstream stream.
@@ -300,7 +303,7 @@ export function createEngine(
         run.request.scope_key, signal, run.request.channel_context, images, usage => {
           run.inputTokens = usage.input_tokens
           run.outputTokens = usage.output_tokens
-        })) applyDelta(run, delta)
+        }, run.request)) applyDelta(run, delta)
       finish(run, 'done')
     } catch (error) {
       finish(run, 'error', providerError(error))
@@ -310,6 +313,7 @@ export function createEngine(
   async function runLocal(run: Run, bot: BotRow) {
     try {
       if (!localRunner?.enabled) return finish(run, 'error', 'Local agent execution is disabled on this server')
+      if (!await validateRuntimeModel(run, bot)) return
       const session = db.select().from(botSessions).where(and(
         eq(botSessions.bot_id, run.botId), eq(botSessions.scope_key, run.request.scope_key),
       )).get()
@@ -329,6 +333,41 @@ export function createEngine(
         finish(run, 'error', ((error instanceof Error ? error.message : '') || 'Local agent execution failed').slice(0, 4000))
       }
     }
+  }
+
+  async function validateRuntimeModel(run: Run, bot: BotRow) {
+    if (!run.checkRuntimeModel) return true
+    const catalog = bot.mode === 'local' ? await localRunner?.listModels(bot, run.request.work_dir)
+      : await realtime.listBridgeModels(bot.user_id, run.request.work_dir)
+    if (run.controller.signal.aborted) return false
+    if (catalog && runtimeSelectionAvailable({ ...catalog, default_model: bot.mode === 'local' ? bot.model ?? catalog.default_model : catalog.default_model }, {
+      model: run.request.model ?? null, reasoning_effort: run.request.reasoning_effort ?? null,
+    })) {
+      if (bot.mode === 'bridge' && realtime.runtime(bot.user_id)?.driver === 'hermes') {
+        const route = catalog.models.find(item => item.id === run.request.model)?.route
+        if (route) {
+          run.request.model = route.model
+          run.request.model_provider = route.provider
+          run.model = route.model
+        }
+      }
+      return true
+    }
+    finish(run, 'error', '会话选用的模型或思考等级当前不可用，请重新选择或恢复默认。')
+    return false
+  }
+
+  async function runBridge(run: Run, bot: BotRow, bridge: BridgeConnection) {
+    if (run.checkRuntimeModel && !await validateRuntimeModel(run, bot)) return
+    if (realtime.bridges.get(run.botId) !== bridge) return finish(run, 'error', 'Bridge connection lost')
+    const session = db.select().from(botSessions).where(and(
+      eq(botSessions.bot_id, run.botId), eq(botSessions.scope_key, run.request.scope_key),
+    )).get()
+    run.bridge = bridge
+    const payload = { ...run.request, external_session_id: session?.external_session_id }
+    run.history = []
+    run.request.context = []
+    if (!writeSocket(bridge.ws, payload)) finish(run, 'error', 'Bridge connection lost')
   }
 
   function start(run?: Run) {
@@ -356,16 +395,7 @@ export function createEngine(
     if (bot.mode === 'local') { void runLocal(run, bot); return }
     const bridge = realtime.bridges.get(run.botId)
     if (!bridge?.runtime) return finish(run, 'error', 'Bot is offline. Check the local chior-bridge service.')
-    const session = db.select().from(botSessions).where(and(
-      eq(botSessions.bot_id, run.botId), eq(botSessions.scope_key, run.request.scope_key),
-    )).get()
-    run.bridge = bridge
-    const payload = { ...run.request, external_session_id: session?.external_session_id }
-    run.history = []
-    run.request.context = []
-    if (!writeSocket(bridge.ws, payload)) {
-      finish(run, 'error', 'Bridge connection lost')
-    }
+    void runBridge(run, bot, bridge).catch(() => finish(run, 'error', 'Bridge connection lost'))
   }
 
   function dispatch(room: ChannelRow, bot: BotRow, row: MessageRow, source: MessageRow, sender: User) {
@@ -404,10 +434,20 @@ export function createEngine(
       : ''
     const contextNotes = [room.system_context, sharedMemory, skillContext, workDir ? `Workspace directory: ${workDir}` : '', actionGuide].filter(Boolean).join('\n\n')
     const promptChars = contextNotes.length + context.reduce((n, c) => n + c.content.length, 0) + source.content.length
+    const scope = conversationScope(room.id, row.thread_root_id)
+    const selection = sender.kind === 'human' && (!permissions || permissions.has(sender.id, room, 'trigger_bots'))
+      ? sessionModelSelection(db, sender.id, bot.user_id, scope) : undefined
+    let model = selection?.model ?? undefined
+    let effort = selection?.reasoning_effort ?? undefined
+    if (bot.mode === 'provider' && (model || effort)) {
+      const provider = bot.provider_id ? db.select().from(providers).where(eq(providers.id, bot.provider_id)).get() : undefined
+      if (model && model !== bot.model && !provider?.models_json.includes(model)) model = undefined
+      if (effort && (!provider || !providerReasoningEfforts(provider.type, model ?? bot.model ?? '').includes(effort))) effort = undefined
+    }
     const run: Run = {
       request: {
         type: 'run.start', run_id: randomUUID(), message_id: row.id, channel_id: room.id, thread_root_id: row.thread_root_id,
-        scope_key: row.thread_root_id ? `thread:${row.thread_root_id}` : `channel:${room.id}`,
+        scope_key: scope, model, reasoning_effort: effort,
         prompt: withAttachmentNames(source.content, source.blocks_json), context,
         channel_context: contextNotes || undefined,
         work_dir: workDir ?? undefined,
@@ -415,7 +455,9 @@ export function createEngine(
       },
       botId: bot.user_id, channelId: room.id, workspaceId: room.workspace_id, triggerMessageId: source.id,
       controller: new AbortController(), startedAt: Date.now(), content: '', blocks: [], size: 0, history, hops: row.bot_hop_count,
-      model: bot.model ?? bot.driver_hint ?? bot.mode, promptChars, inputTokens: 0, outputTokens: 0,
+      model: model ?? (bot.mode === 'bridge' ? null : bot.model) ?? bot.driver_hint ?? bot.mode,
+      checkRuntimeModel: bot.mode !== 'provider' && Boolean(selection?.model || effort),
+      promptChars, inputTokens: 0, outputTokens: 0,
     }
     active.set(row.id, run)
     byRunId.set(run.request.run_id, run)
@@ -436,7 +478,7 @@ export function createEngine(
     // If a human replies directly to an active streaming Bridge run (via quote-reply or while it has an unresolved interactive prompt),
     // route the message immediately as run.input instead of deadlocking behind the active run in the serial queue.
     if (!selected && sender.kind === 'human') {
-      const scope = source.thread_root_id ? `thread:${source.thread_root_id}` : `channel:${room.id}`
+      const scope = conversationScope(room.id, source.thread_root_id)
       const memberMap = new Map(chat.memberBots(room.id).map(item => [item.user.id, item]))
       const quotedRun = source.reply_to_id ? active.get(source.reply_to_id) : undefined
       let interactiveRun: Run | undefined

@@ -85,10 +85,13 @@ pnpm dev:server
 | POST `/messages/:id/abort` | 触发者、Bot 所有者或管理员。取消流式消息 |
 | POST `/messages/:id/regenerate` | 频道成员或管理员重跑 Bot 回复，返回原 ID 的流式消息 |
 | POST `/channels/:id/command` | `{ command, thread_root_id? }`。支持 `/reset [@bot]`、`/model @bot <id>`、`/ask @bot1 @bot2 <问题>` 和 `/status` |
+| GET `/channels/:id/session-models` | 可选 `thread_root_id` 和 `bot_id`。需要频道的 `trigger_bots` 权限。指定 `bot_id` 时读取所选运行端的模型目录及各模型公布的思考等级 |
+| PUT `/channels/:id/session-models/:botId` | 接收 `{ model, reasoning_effort, thread_root_id? }`，用 `null` 恢复相应默认值。频道和 Thread 分开保存，应用于当前账号在对应会话触发的回复 |
 | GET `/providers` | `Provider[]`。凭证字段为 `api_key_masked, has_api_key` |
 | POST `/providers` | 管理员。接收 `name, type, base_url, api_key?, models?, hermes_session_header?`。返回 `Provider` |
 | PATCH，DELETE `/providers/:id` | 管理员。更新或删除。省略 `api_key` 保留密钥，空字符串清除密钥 |
 | POST `/providers/:id/test` | 管理员。探测上游 `GET /models`，返回 `{ ok: true, models }` 或 502 |
+| POST `/providers/discover` | 管理员。用表单的 `{ type, base_url, api_key?, provider_id? }` 探测模型列表，不保存配置。省略密钥且地址和接口类型一致时可复用已有 Provider 的密钥 |
 | GET `/bots` | `Bot[]`，包含 `user, online, runtime_meta` |
 | POST `/bots` | 接收 `username, display_name, mode, bio?, avatar_url?, trigger_policy?, channel_ids?`。Provider 模式还需 `provider_id, model`，可设 `system_prompt, temperature, context_limit`。Bridge 模式可设 `driver_hint`，仅本次返回 `bot_token, connect_command` |
 | PATCH `/bots/:id` | 所有者或管理员。更新资料、模型、驱动和 `disabled` 等设置。停用时取消运行并关闭 Bridge |
@@ -99,6 +102,8 @@ pnpm dev:server
 新建 public 频道时自动纳入现有成员，包括 Bot。新建 board 时默认纳入人类，也可以显式添加 Bot。注册用户自动加入现有 public 和 board。创建 Bot 默认加入 public 频道，传入 `channel_ids` 可明确指定初始频道。频道权限以成员记录为准。
 
 为 Provider 填写 API 根路径。例如 OpenAI 兼容、Anthropic 使用 `https://<host>/v1`，Gemini 使用 `https://generativelanguage.googleapis.com/v1beta`。Hermes 兼容 Provider 可开启 `hermes_session_header`，将频道或 Thread 的 scope 作为 `X-Hermes-Session-Id`。Provider Bot 按配置读取当前 scope 的最近完成消息。配置有效且未停用的 Provider Bot 显示为在线。频道的 `system_context` 会拼接进 Provider system prompt。Provider 会从近期上下文读取实际上传的 PNG、JPEG、WebP 和 GIF，最多 4 张、每张最多 5 MiB。附件保存在消息块中。Provider 与 Bridge 的上下文会附加 `[Attachments: 文件名1, 文件名2]`，Bridge 的当前 prompt 也包含对应文件名。数据库原始正文保持原样。
+
+会话模型从 Bot 的 Provider 列表或 Agent 运行端提供的目录选择。远程 Bridge 通过 `session_model_options` 声明目录能力，响应 `models.list`，并在 `run.start` 接收可选的 `model` 和 `reasoning_effort`。自定义驱动可在 Bridge 的 `models` 中声明 `{ id, label, reasoning_efforts }`，并从标准输入的运行请求读取相应选择。Hermes HTTP Bridge 读取 `/api/model/options` 下已配置的 Provider 及其可用模型，并列出 `/v1/models` 公布的别名。Hermes 原生平台接入仍由 Hermes 会话管理模型。
 
 
 Bot Bearer Token 可调用 `GET /channels`、`GET /channels/:id/messages`、`POST /channels/:id/messages`、`GET /channels/:id/members`、`GET /search` 和 `GET /users`。消息和搜索仅覆盖 Bot 加入的频道，`GET /users` 仅返回共享频道的成员。Bot 通过 REST 独立发送的消息从第 1 跳计数。有运行中的触发链时继承该运行的跳数，引用 Bot 消息也纳入跳数计算。触发链最多 2 跳。Bot Token 可通过 Bridge Bot 创建或轮换获得。

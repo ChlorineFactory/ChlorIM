@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { eq, inArray, or } from 'drizzle-orm'
-import { botCreateSchema, botPatchSchema, fsCloneSchema, fsDeleteSchema, fsMkdirSchema, providerCreateSchema, providerPatchSchema } from '@chiorim/shared'
+import { botCreateSchema, botPatchSchema, fsCloneSchema, fsDeleteSchema, fsMkdirSchema, providerCreateSchema, providerDiscoverySchema, providerPatchSchema } from '@chiorim/shared'
 import type { Bot, BridgeDevice, Provider, User } from '@chiorim/shared'
 import { adminOnly } from './auth.js'
 import { publicUser } from './chat.js'
@@ -64,6 +64,16 @@ export function registerManagement(app: App, services: Services, chatRoutes: Ret
     adminOnly(c.get('user'))
     const row = providerRow(c.req.param('id'))
     try { return c.json({ ok: true as const, models: await testProvider(row, secret.decrypt(row.api_key_enc)) }) }
+    catch (error) { return fail(502, 'PROVIDER_UNAVAILABLE', providerError(error)) }
+  })
+  app.post('/api/providers/discover', async c => {
+    adminOnly(c.get('user'))
+    const { provider_id, api_key, ...draft } = await body(c, providerDiscoverySchema)
+    const saved = provider_id && api_key === undefined ? providerRow(provider_id) : undefined
+    const sameEndpoint = saved && saved.type === draft.type
+      && saved.base_url.replace(/\/+$/, '') === draft.base_url.replace(/\/+$/, '')
+    const key = api_key ?? (sameEndpoint ? secret.decrypt(saved.api_key_enc) : '')
+    try { return c.json({ ok: true as const, models: await testProvider(draft, key) }) }
     catch (error) { return fail(502, 'PROVIDER_UNAVAILABLE', providerError(error)) }
   })
 

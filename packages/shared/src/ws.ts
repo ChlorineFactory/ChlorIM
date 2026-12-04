@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import {
-  bridgeFsEntrySchema, channelSchema, contextEntrySchema, idSchema, inboxItemSchema, memberSchema, messageSchema,
-  promptBlockSchema, reactionSummarySchema, runtimeSchema, senderSchema, toolSchema, userSchema, workspaceSchema,
+  bridgeFsEntrySchema, channelSchema, contextEntrySchema, idSchema, inboxItemSchema, memberSchema, messageSchema, modelIdSchema,
+  promptBlockSchema, reactionSummarySchema, reasoningEffortSchema, runtimeModelCatalogSchema, runtimeSchema, senderSchema, toolSchema, userSchema, workspaceSchema,
 } from './domain.js'
 import { hasMessageContent, messageFields } from './rest.js'
 
@@ -69,6 +69,7 @@ const bridgeTreeEntry = z.object({
 })
 export const bridgeUpSchema = z.discriminatedUnion('type', [
   runtimeSchema.extend({ type: z.literal('bridge.hello') }),
+  z.object({ type: z.literal('models.list.result'), request_id: idSchema, catalog: runtimeModelCatalogSchema.nullable() }),
   deltaSchema.extend({ type: z.literal('run.delta'), run_id: idSchema }),
   z.object({ type: z.literal('run.done'), run_id: idSchema, external_session_id: externalSession.optional() }),
   z.object({ type: z.literal('run.error'), run_id: idSchema, error: z.string().min(1).max(4000) }),
@@ -123,6 +124,7 @@ export const runStartSchema = z.object({
   channel_context: z.string().optional(),
   work_dir: z.string().max(4096).optional(),
   sender: senderSchema, external_session_id: externalSession.optional(),
+  model: modelIdSchema.optional(), model_provider: modelIdSchema.optional(), reasoning_effort: reasoningEffortSchema.optional(),
 })
 export const bridgeDownSchema = z.discriminatedUnion('type', [
   senderSchema.omit({ id: true }).extend({ type: z.literal('bridge.welcome'), bot_id: idSchema }),
@@ -135,6 +137,7 @@ export const bridgeDownSchema = z.discriminatedUnion('type', [
     sender: senderSchema,
   }),
   z.object({ type: z.literal('run.abort'), run_id: idSchema }),
+  z.object({ type: z.literal('models.list'), request_id: idSchema, work_dir: z.string().max(4096).optional() }),
   z.object({ type: z.literal('fs.list'), request_id: idSchema, path: z.string().max(4096).optional() }),
   z.object({ type: z.literal('fs.tree'), request_id: idSchema, path: z.string().max(4096).optional() }),
   z.object({ type: z.literal('fs.read'), request_id: idSchema, path: z.string().min(1).max(4096), max_bytes: z.number().int().min(1).max(524_288).optional() }),

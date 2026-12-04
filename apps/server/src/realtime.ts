@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { and, eq, inArray, isNotNull, or } from 'drizzle-orm'
 import { WebSocket } from 'ws'
-import type { BridgeDown, BridgeFsList, BridgeMetrics, BridgeRuntime, BridgeUp, ClientDown, Member } from '@chiorim/shared'
+import type { BridgeDown, BridgeFsList, BridgeMetrics, BridgeRuntime, BridgeUp, ClientDown, Member, RuntimeModelCatalog } from '@chiorim/shared'
 import { publicUser } from './chat.js'
 import { bots, channelMembers, channels, users } from './db.js'
 import type { Database } from './db.js'
@@ -11,6 +11,7 @@ import type { PermissionService } from './permissions.js'
 
 export type BridgeConnection = { ws: WebSocket; runtime?: BridgeRuntime }
 export type ClientConnection = { ws: WebSocket; userId: string; sessionId: string }
+type ModelCatalogCacheEntry = { expires: number; result: Promise<RuntimeModelCatalog | null> }
 
 export function writeSocket(ws: WebSocket, data: ClientDown | BridgeDown) {
   if (ws.readyState !== WebSocket.OPEN) return false
@@ -23,6 +24,10 @@ export function createRealtime(db: Database, localRunner?: LocalRunner, permissi
   const clients = new Set<ClientConnection>()
   const bridges = new Map<string, BridgeConnection>()
   const metricsMap = new Map<string, BridgeMetrics>()
+  const modelPending = new Map<string, {
+    botId: string; resolve: (catalog: RuntimeModelCatalog | null) => void; reject: (error: Error) => void; timer: NodeJS.Timeout
+  }>()
+  const modelCatalogs = new WeakMap<BridgeConnection, Map<string, ModelCatalogCacheEntry>>()
   const fsPending = new Map<string, {
     botId: string
     resolve: (result: BridgeFsList) => void
@@ -140,7 +145,7 @@ export function createRealtime(db: Database, localRunner?: LocalRunner, permissi
     if (bridges.get(id) !== bridge) return
     bridges.delete(id)
     metricsMap.delete(id)
-    for (const pendingMap of [fsPending, treePending, readPending, gitPending]) {
+    for (const pendingMap of [fsPending, treePending, readPending, gitPending, modelPending]) {
       for (const [reqId, pending] of pendingMap) {
         if (pending.botId !== id) continue
         clearTimeout(pending.timer)
@@ -283,6 +288,39 @@ export function createRealtime(db: Database, localRunner?: LocalRunner, permissi
     metricsMap.set(id, { ...metrics, reported_at: Date.now() })
   }
 
+  function listBridgeModels(botId: string, workDir?: string | null) {
+    const bridge = bridges.get(botId)
+    if (!bridge?.runtime?.session_model_options || bridge.ws.readyState !== WebSocket.OPEN) return Promise.resolve(null)
+    const entries = modelCatalogs.get(bridge) ?? new Map<string, ModelCatalogCacheEntry>()
+    modelCatalogs.set(bridge, entries)
+    const key = workDir ?? ''
+    const now = Date.now()
+    const cached = entries.get(key)
+    if (cached && cached.expires > now) return cached.result
+    const requestId = randomUUID()
+    const result = new Promise<RuntimeModelCatalog | null>(resolve => {
+      const timer = setTimeout(() => { modelPending.delete(requestId); resolve(null) }, 8_000)
+      modelPending.set(requestId, { botId, resolve, reject: () => resolve(null), timer })
+      if (!writeSocket(bridge.ws, { type: 'models.list', request_id: requestId, work_dir: workDir ?? undefined })) {
+        clearTimeout(timer)
+        modelPending.delete(requestId)
+        resolve(null)
+      }
+    })
+    entries.set(key, { expires: now + 30_000, result })
+    if (entries.size > 64) entries.delete(entries.keys().next().value!)
+    void result.then(value => { if (!value && entries.get(key)?.result === result) entries.delete(key) })
+    return result
+  }
+
+  function resolveBridgeModels(botId: string, event: Extract<BridgeUp, { type: 'models.list.result' }>) {
+    const pending = modelPending.get(event.request_id)
+    if (!pending || pending.botId !== botId) return
+    clearTimeout(pending.timer)
+    modelPending.delete(event.request_id)
+    pending.resolve(event.catalog)
+  }
+
   function getMetrics(id: string): BridgeMetrics | undefined {
     return metricsMap.get(id)
   }
@@ -298,6 +336,6 @@ export function createRealtime(db: Database, localRunner?: LocalRunner, permissi
     clients, bridges, closeBridge, publish, direct, clientIds, runtime, allRuntimes, online, members,
     memberUpdated, hello, detach, listBridgeFs, resolveBridgeFs,
     listBridgeTree, resolveBridgeTree, readBridgeFile, resolveBridgeRead, execBridgeGit, resolveBridgeGit,
-    setMetrics, getMetrics,
+    setMetrics, getMetrics, listBridgeModels, resolveBridgeModels,
   }
 }
