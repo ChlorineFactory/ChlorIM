@@ -4,26 +4,28 @@
     Activity, Bot, Clock, Coins, KeyRound, LogOut, Palette, Server, Share2, Shield, ShieldCheck, Sparkles, Terminal, UserRound, X,
   } from 'lucide-svelte'
   import type { SettingsTab, Workspace } from '$lib/stores/workspace.svelte'
-  import Profile from './Profile.svelte'
-  import Security from './Security.svelte'
-  import Appearance from './Appearance.svelte'
-  import Bots from './Bots.svelte'
-  import Providers from './Providers.svelte'
-  import MembersInvites from './MembersInvites.svelte'
-  import BridgeGuide from './BridgeGuide.svelte'
-  import Automations from './Automations.svelte'
-  import OpsMonitor from './OpsMonitor.svelte'
-  import Skills from './Skills.svelte'
-  import Governance from './Governance.svelte'
-  import ImBridges from './ImBridges.svelte'
-  import Roles from './Roles.svelte'
+  import { loadSettingsPanel } from '$lib/lazy'
 
   let { workspace, close }: { workspace: Workspace; close: () => void } = $props()
   let dialog: HTMLDialogElement
+  const titleId = `settings-title-${Math.random().toString(36).slice(2, 10)}`
   let leaving = $state(false)
 
   const active = $derived(workspace.settingsTab ?? 'profile')
   const isAdmin = $derived(workspace.user?.is_admin ?? false)
+
+  // 面板按 tab 懒加载；这里保留原有的可见性约束（管理员专属 tab、资料页需已登录）。
+  const ADMIN_TABS: SettingsTab[] = ['roles', 'im_bridges', 'ops', 'members']
+  const showPanel = $derived(
+    (isAdmin || !ADMIN_TABS.includes(active)) && (active !== 'profile' || Boolean(workspace.user)),
+  )
+  const panelProps = $derived.by(() => {
+    if (active === 'profile') return { user: workspace.user }
+    if (active === 'providers') return { admin: isAdmin }
+    return {}
+  })
+  // 懒加载失败后的重试计数：递增会让 {#await} 重新求值。
+  let lazyRetry = $state(0)
 
   onMount(() => {
     dialog.showModal()
@@ -51,7 +53,7 @@
   }
 </script>
 
-<dialog bind:this={dialog} class="settings-dialog" aria-label="设置中心" oncancel={(event) => { event.preventDefault(); close() }}>
+<dialog bind:this={dialog} class="settings-dialog" aria-labelledby={titleId} oncancel={(event) => { event.preventDefault(); close() }}>
   <div class="settings-shell">
     <nav class="settings-nav" aria-label="设置分类">
       <div class="settings-nav-group">
@@ -112,7 +114,7 @@
 
     <section class="settings-content">
       <header class="settings-header">
-        <h2>
+        <h2 id={titleId}>
           {active === 'profile' ? '个人资料与状态'
             : active === 'security' ? '账号与安全'
             : active === 'appearance' ? '外观与提醒'
@@ -131,32 +133,18 @@
       </header>
 
       <div class="settings-pane">
-        {#if active === 'profile' && workspace.user}
-          <Profile {workspace} user={workspace.user} />
-        {:else if active === 'security'}
-          <Security {workspace} />
-        {:else if active === 'appearance'}
-          <Appearance {workspace} />
-        {:else if active === 'bots'}
-          <Bots {workspace} />
-        {:else if active === 'providers'}
-          <Providers {workspace} admin={isAdmin} />
-        {:else if active === 'automations'}
-          <Automations {workspace} />
-        {:else if active === 'skills'}
-          <Skills {workspace} />
-        {:else if active === 'governance'}
-          <Governance {workspace} />
-        {:else if active === 'roles' && isAdmin}
-          <Roles {workspace} />
-        {:else if active === 'im_bridges' && isAdmin}
-          <ImBridges {workspace} />
-        {:else if active === 'ops' && isAdmin}
-          <OpsMonitor {workspace} />
-        {:else if active === 'members' && isAdmin}
-          <MembersInvites {workspace} />
-        {:else if active === 'bridge'}
-          <BridgeGuide {workspace} />
+        {#if showPanel}
+          {#await loadSettingsPanel(active, lazyRetry)}
+            <div class="lazy-pane"><span class="spinner"></span> 正在加载面板…</div>
+          {:then m}
+            {@const LazyPanel = m.default}
+            <LazyPanel {workspace} {...panelProps} />
+          {:catch}
+            <div class="lazy-pane">
+              <span>面板加载失败</span>
+              <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
+            </div>
+          {/await}
         {/if}
       </div>
     </section>

@@ -7,8 +7,55 @@
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="manifest" href="/manifest.webmanifest" />
     %sveltekit.head%
+    <script>
+      // 在首帧绘制前同步确定主题，避免浅色用户看到深色闪烁。
+      // 已保存的选择优先；未保存时跟随系统偏好（后续由 Workspace.start() 幂等覆盖）。
+      (function () {
+        try {
+          var saved = localStorage.getItem('chior-theme');
+          var theme = saved === 'light' || saved === 'dark'
+            ? saved
+            : (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+          document.documentElement.dataset.theme = theme;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.content = theme === 'dark' ? '#0b1110' : '#e4ece9';
+        } catch (e) { /* 保持默认深色 */ }
+      })();
+    </script>
+    <style>
+      /* 首屏骨架：仅使用既有主题令牌，CSS 载入前用同值兜底，不引入新色值。 */
+      html, body { height: 100%; margin: 0; }
+      body { background: var(--bg, #16221f); color: var(--text, #ebf5f1); }
+      html[data-theme="light"] body { background: var(--bg, #fafcfb); color: var(--text, #0f201b); }
+      #boot-screen {
+        position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
+        background: var(--bg, #16221f); pointer-events: none;
+      }
+      html[data-theme="light"] #boot-screen { background: var(--bg, #fafcfb); }
+      #boot-screen i {
+        width: 18px; height: 18px; border-radius: 50%;
+        border: 2px solid var(--muted, #84a197); border-right-color: transparent;
+        animation: boot-spin .75s linear infinite;
+      }
+      @keyframes boot-spin { to { transform: rotate(360deg); } }
+    </style>
   </head>
   <body data-sveltekit-preload-data="hover">
-    <div style="display: contents">%sveltekit.body%</div>
+    <div id="boot-screen" aria-hidden="true"><i></i></div>
+    <div id="app-root" style="display: contents">%sveltekit.body%</div>
+    <script>
+      // 应用挂载后移除首屏骨架；加载失败时保留骨架而非露出空白页。
+      (function () {
+        var boot = document.getElementById('boot-screen');
+        var root = document.getElementById('app-root');
+        if (!boot || !root) return;
+        var done = function () { if (boot.isConnected) boot.remove(); };
+        if (root.childElementCount > 0) { done(); return; }
+        if (typeof MutationObserver === 'undefined') return;
+        new MutationObserver(function (_, observer) {
+          if (root.childElementCount > 0) { observer.disconnect(); done(); }
+        }).observe(root, { childList: true });
+      })();
+    </script>
   </body>
 </html>

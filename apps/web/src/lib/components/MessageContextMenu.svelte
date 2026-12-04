@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte'
   import { BellRing, Bookmark, CheckSquare, Copy, CornerUpLeft, Forward, GitFork, MessageSquare, Pencil, Pin, Trash2 } from 'lucide-svelte'
   import type { Message } from '@chiorim/shared'
 
@@ -15,6 +16,37 @@
   } = $props()
 
   let remindOpen = $state(false)
+  let menu = $state<HTMLDivElement | undefined>(undefined)
+
+  onMount(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    menu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+    return () => {
+      if (!previous?.isConnected) return
+      const active = document.activeElement
+      if (!active || active === document.body || menu?.contains(active)) previous.focus()
+    }
+  })
+
+  function onMenuKeydown(event: KeyboardEvent) {
+    const items = Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])
+    if (!items.length) return
+    const index = items.indexOf(document.activeElement as HTMLElement)
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+      return
+    }
+    const move = event.key === 'ArrowDown' ? (index + 1) % items.length
+      : event.key === 'ArrowUp' ? (index - 1 + items.length) % items.length
+      : event.key === 'Home' ? 0
+      : event.key === 'End' ? items.length - 1
+      : -1
+    if (move < 0) return
+    event.preventDefault()
+    items[move]?.focus()
+  }
   const clampedX = $derived(typeof window !== 'undefined' ? Math.min(x, window.innerWidth - 210) : x)
   const clampedY = $derived(typeof window !== 'undefined' ? Math.min(y, window.innerHeight - 360) : y)
 
@@ -26,8 +58,8 @@
 
 <svelte:window onclick={close} onkeydown={(e) => { if (e.key === 'Escape') close() }} />
 
-<div class="ctx-menu" style={`left:${Math.max(8, clampedX)}px;top:${Math.max(8, clampedY)}px`} role="menu"
-  onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()} tabindex="-1">
+<div bind:this={menu} class="ctx-menu" style={`left:${Math.max(8, clampedX)}px;top:${Math.max(8, clampedY)}px`} role="menu"
+  onclick={(e) => e.stopPropagation()} onkeydown={onMenuKeydown} tabindex="-1">
   <button type="button" role="menuitem" onclick={() => pick('reply')}><CornerUpLeft size={14} /> 引用回复</button>
   {#if !message.thread_root_id}
     <button type="button" role="menuitem" onclick={() => pick('thread')}><MessageSquare size={14} /> 在 Thread 中回复</button>

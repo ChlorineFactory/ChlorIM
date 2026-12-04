@@ -10,7 +10,7 @@ import {
   pushVapidKeySchema, reactionToggleResponseSchema, readReceiptListSchema, roleListSchema, roleSchema,
   scheduledMessageListSchema, scheduledMessageSchema, searchHitListSchema,
   sessionListSchema, sessionResponseSchema, skillListSchema, skillSchema, slashCommandResponseSchema, stickerListSchema, stickerSchema,
-  systemVersionSchema, transcribeResponseSchema, usageSummarySchema, webhookCreatedSchema, webhookListSchema,
+  systemVersionSchema, usageSummarySchema, webhookCreatedSchema, webhookListSchema,
 } from '@chiorim/shared'
 import type {
   Attachment, AuditLog, Automation, AutomationRun, Bookmark, BridgeDevice, BridgeFsList, Channel, ChannelFile,
@@ -308,18 +308,6 @@ export const updateImBridge = (id: string, payload: Record<string, unknown>): Pr
   api(`/im-bridges/${id}`, imBridgeSchema, 'PATCH', payload)
 export const deleteImBridge = (id: string) => remove(`/im-bridges/${id}`)
 export const testImBridge = (id: string) => api(`/im-bridges/${id}/test`, okResponseSchema, 'POST')
-
-export async function transcribeAudio(blob: Blob, filename = 'voice.webm'): Promise<string> {
-  const form = new FormData()
-  form.append('file', blob, filename)
-  const resp = await fetch('/api/audio/transcribe', { method: 'POST', credentials: 'same-origin', body: form })
-  if (!resp.ok) {
-    const err = await resp.json().catch(() => null) as { error?: { message?: string } } | null
-    throw new ApiFailure(resp.status, err?.error?.message ?? `语音转写失败（${resp.status}）`)
-  }
-  const parsed = transcribeResponseSchema.parse(await resp.json())
-  return parsed.text
-}
 
 // Phase A (v0.9.0): Discord Roles, Channel Permission Overwrites, Inbox, Read Receipts, Forward & Group DM
 export const listRoles = (): Promise<Role[]> => api('/roles', roleListSchema)

@@ -159,11 +159,13 @@ export class Workspace {
   private feedOrder: string[] = []
   private toastSeq = 0
 
-  setTheme(theme: 'dark' | 'light') {
+  /** persist=false 用于"跟随系统"解析结果：仅生效，不写回用户选择。 */
+  setTheme(theme: 'dark' | 'light', persist = true) {
     this.theme = theme
     document.documentElement.dataset.theme = theme
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
     if (meta) meta.content = theme === 'dark' ? '#0b1110' : '#e4ece9'
+    if (!persist) return
     try { localStorage.setItem('chior-theme', theme) } catch { /* Optional */ }
   }
 
@@ -210,10 +212,13 @@ export class Workspace {
 
   async start() {
     try {
-      this.setTheme(localStorage.getItem('chior-theme') === 'light' ? 'light' : 'dark')
+      // 与 app.html 的首帧预置保持一致：已保存的选择优先，未保存时跟随系统且不写回。
+      const saved = localStorage.getItem('chior-theme')
+      if (saved === 'light' || saved === 'dark') this.setTheme(saved)
+      else this.setTheme(window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark', false)
       this.desktopNotify = localStorage.getItem('chior-notify-desktop') === '1' && typeof Notification !== 'undefined' && Notification.permission === 'granted'
       this.soundNotify = localStorage.getItem('chior-notify-sound') === '1'
-    } catch { this.setTheme('dark') }
+    } catch { this.setTheme('dark', false) }
     await this.bootstrap()
   }
 
@@ -1051,15 +1056,6 @@ export class Workspace {
       content: '',
       thread_root_id: threadId ?? null,
       sticker_id: sticker.id,
-    })
-    this.applyMessage(created, true)
-  }
-
-  async sendVoice(channelId: string, threadId: string | null, attachment: Attachment) {
-    const created = await api(`/channels/${channelId}/messages`, messageSchema, 'POST', {
-      content: '',
-      thread_root_id: threadId ?? null,
-      attachments: [attachment],
     })
     this.applyMessage(created, true)
   }

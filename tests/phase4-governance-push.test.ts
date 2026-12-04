@@ -102,10 +102,9 @@ test('tracks Token usage, trips daily budget circuit breaker, enforces policy ru
   await h.api('DELETE', `/api/skills/${skill.id}`, admin.token)
 })
 
-test('delivers RFC 8291 encrypted Web Push, proxies Whisper audio transcribe, and bridges external IM bidirectionally', async () => {
+test('delivers RFC 8291 encrypted Web Push and bridges external IM bidirectionally', async () => {
   const pushReceived: Array<{ auth: string; encoding: string; bytes: number }> = []
   const imOutbound: Array<Record<string, unknown>> = []
-  let transcribeSeen = false
 
   const mockRemote = await upstream((req, res) => {
     const chunks: Buffer[] = []
@@ -120,12 +119,6 @@ test('delivers RFC 8291 encrypted Web Push, proxies Whisper audio transcribe, an
         })
         res.statusCode = 201
         res.end()
-        return
-      }
-      if (req.url?.includes('/audio/transcriptions')) {
-        transcribeSeen = true
-        res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ text: '你好 ChlorIM 语音测试' }))
         return
       }
       if (req.url === '/feishu-hook') {
@@ -166,18 +159,7 @@ test('delivers RFC 8291 encrypted Web Push, proxies Whisper audio transcribe, an
   expect(pushReceived[0].auth).toMatch(/^vapid t=.+, k=/)
   expect(pushReceived[0].bytes).toBeGreaterThan(90)
 
-  // 2. Whisper audio transcription proxy
-  await h.api<Provider>('POST', '/api/providers', admin.token, {
-    name: 'WhisperProxy', type: 'openai_compat', base_url: `${mockRemote}/v1`, api_key: 'sk-test', models: ['whisper-1'],
-  }, 201)
-  const form = new FormData()
-  form.append('file', new Blob([Buffer.from('fake-webm-audio')], { type: 'audio/webm' }), 'voice.webm')
-  const trRes = await h.raw('POST', '/api/audio/transcribe', admin.token, form)
-  expect(trRes.status).toBe(200)
-  expect(await trRes.json()).toEqual({ text: '你好 ChlorIM 语音测试' })
-  expect(transcribeSeen).toBe(true)
-
-  // 3. External IM Bidirectional Bridge (Feishu outbound + url_verification + inbound callback)
+  // 2. External IM Bidirectional Bridge (Feishu outbound + url_verification + inbound callback)
   const bridge = await h.api<ImBridge>('POST', '/api/im-bridges', admin.token, {
     platform: 'feishu',
     name: 'Feishu Ops',

@@ -318,7 +318,6 @@ export const imBridgePatchSchema = z.object({
   }).optional(),
 })
 export const imBridgeListSchema = z.array(imBridgeSchema)
-export const transcribeResponseSchema = z.object({ text: z.string() })
 export const roleCreateSchema = z.object({
   name: displayNameSchema,
   color: z.string().trim().max(32).nullable().optional().default(null),

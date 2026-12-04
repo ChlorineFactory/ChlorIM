@@ -1,9 +1,9 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { ArrowUp, AtSign, BarChart3, CalendarClock, Clock, Code2, Lock, Mic, MicOff, Paperclip, Quote, Smile, Sparkles, Terminal, Trash2, X } from 'lucide-svelte'
+  import { ArrowUp, AtSign, BarChart3, CalendarClock, Clock, Code2, Lock, MoreHorizontal, Paperclip, Quote, Smile, Sparkles, Terminal, Trash2, X } from 'lucide-svelte'
   import { sendMessageSchema } from '@chiorim/shared'
   import type { Attachment as FileAttachment, Member, ScheduledMessage, Sticker } from '@chiorim/shared'
-  import { createScheduledMessage, deleteScheduledMessage, errorText, listScheduledMessages, transcribeAudio, upload } from '$lib/api'
+  import { createScheduledMessage, deleteScheduledMessage, errorText, listScheduledMessages, upload } from '$lib/api'
   import { formatSize, formatStamp, imageMime } from '$lib/format'
   import { SLASH_COMMANDS } from '$lib/presets'
   import type { SlashCommandItem } from '$lib/presets'
@@ -11,7 +11,6 @@
   import type { Workspace } from '$lib/stores/workspace.svelte'
   import Avatar from './Avatar.svelte'
   import EmojiPicker from './EmojiPicker.svelte'
-  import VoiceRecorder from './VoiceRecorder.svelte'
 
   let { workspace, channel, thread = null, placeholder, preview }: {
     workspace: Workspace; channel: string; thread?: string | null; placeholder: string; preview: (file: FileAttachment) => void
@@ -39,16 +38,13 @@
   let error = $state('')
   let uploading = $state(0)
   let drag = $state(false)
-  let recording = $state(false)
-  let transcribing = $state(false)
   let emojiOpen = $state(false)
   let scheduleOpen = $state(false)
+  // 窄屏把低频控件收进"更多"；附件 / 表情 / @提及 / 发送始终保持一键触达。
+  let moreOpen = $state(false)
   let scheduleAt = $state('')
   let scheduledList = $state<ScheduledMessage[]>([])
   let scheduleBusy = $state(false)
-  let speechRec: { stop(): void } | null = null
-  let mediaRec: MediaRecorder | null = null
-  let audioChunks: Blob[] = []
 
   type SlashMenuEntry = SlashCommandItem & { isSkill?: boolean }
   const activeWsId = $derived(workspace.active?.workspace_id ?? null)
@@ -71,97 +67,6 @@
       }))
     return [...builtin, ...skillEntries]
   })
-
-  function appendVoiceText(spoken: string) {
-    const clean = spoken.trim()
-    if (!clean) return
-    const next = draft.text ? `${draft.text.trimEnd()} ${clean}` : clean
-    updateText(next, next.length)
-  }
-
-  async function toggleVoice() {
-    error = ''
-    if (recording) {
-      speechRec?.stop()
-      speechRec = null
-      if (mediaRec && mediaRec.state !== 'inactive') mediaRec.stop()
-      recording = false
-      return
-    }
-    const win = window as unknown as {
-      SpeechRecognition?: new () => {
-        lang: string; interimResults: boolean; continuous: boolean
-        onresult: ((e: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null
-        onerror: ((e: { error?: string }) => void) | null
-        onend: (() => void) | null
-        start(): void; stop(): void
-      }
-      webkitSpeechRecognition?: new () => {
-        lang: string; interimResults: boolean; continuous: boolean
-        onresult: ((e: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null
-        onerror: ((e: { error?: string }) => void) | null
-        onend: (() => void) | null
-        start(): void; stop(): void
-      }
-    }
-    const SpeechApi = win.SpeechRecognition ?? win.webkitSpeechRecognition
-    if (SpeechApi) {
-      try {
-        const rec = new SpeechApi()
-        rec.lang = navigator.language || 'zh-CN'
-        rec.interimResults = false
-        rec.continuous = false
-        rec.onresult = (event) => {
-          const parts: string[] = []
-          for (let i = 0; i < event.results.length; i++) {
-            const item = event.results[i]
-            if (item?.[0]?.transcript) parts.push(item[0].transcript)
-          }
-          appendVoiceText(parts.join(' '))
-        }
-        rec.onerror = (e) => {
-          if (e.error && e.error !== 'no-speech' && e.error !== 'aborted') error = `语音识别失败：${e.error}`
-          recording = false
-        }
-        rec.onend = () => { recording = false; speechRec = null }
-        speechRec = rec
-        recording = true
-        rec.start()
-        return
-      } catch {
-        recording = false
-      }
-    }
-    // Fallback: record audio and send to server Whisper proxy (/api/audio/transcribe)
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      error = '当前浏览器不支持语音输入。'
-      return
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      audioChunks = []
-      const mr = new MediaRecorder(stream)
-      mr.ondataavailable = (ev) => { if (ev.data.size > 0) audioChunks.push(ev.data) }
-      mr.onstop = () => {
-        stream.getTracks().forEach(t => t.stop())
-        const blob = new Blob(audioChunks, { type: mr.mimeType || 'audio/webm' })
-        audioChunks = []
-        mediaRec = null
-        if (!blob.size) return
-        transcribing = true
-        void transcribeAudio(blob)
-          .then(text => appendVoiceText(text))
-          .catch(failure => { error = errorText(failure) })
-          .finally(() => { transcribing = false })
-      }
-      mediaRec = mr
-      recording = true
-      mr.start()
-    } catch (failure) {
-      error = errorText(failure)
-      recording = false
-    }
-  }
 
   const mention = $derived(!slashItems.length ? /(?:^|\s)@([a-z0-9_-]*)$/i.exec(draft.text.slice(0, caret)) : null)
   const matches = $derived(!focused || !mention || dismissed === draft.text || composing ? [] :
@@ -305,9 +210,6 @@
     } catch (e) { error = errorText(e) }
   }
 
-  async function sendVoiceAttachment(att: FileAttachment) {
-    await workspace.sendVoice(channel, thread, att)
-  }
 
   async function toggleSchedule() {
     scheduleOpen = !scheduleOpen
@@ -497,19 +399,16 @@
       <button type="button" class="icon-button" class:active-icon={emojiOpen} title="表情与贴纸" aria-label="表情与贴纸"
         onclick={() => { emojiOpen = !emojiOpen; scheduleOpen = false }}><Smile size={16} /></button>
       <button type="button" class="icon-button" title="@提及" aria-label="提及成员" onclick={() => void insertPrefix('@')}><AtSign size={16} /></button>
-      <button type="button" class="icon-button" title="斜杠命令与 Skill" aria-label="斜杠命令" onclick={() => void insertPrefix('/')}><Terminal size={15} /></button>
-      <button type="button" class="icon-button" title="发起投票" aria-label="发起投票"
-        onclick={() => { workspace.pollModalOpen = true }}><BarChart3 size={15} /></button>
-      {#if canAttach}
-        <VoiceRecorder disabled={uploading > 0} onSendVoice={sendVoiceAttachment} />
-      {/if}
-      <button type="button" class="icon-button voice-btn" class:recording={recording} disabled={transcribing}
-        title={recording ? '点击停止语音转文字' : transcribing ? '正在转写语音…' : '语音转文字'}
-        aria-label="语音转文字" onclick={() => void toggleVoice()}>
-        {#if recording}<MicOff size={15} />{:else}<Mic size={15} />{/if}
-      </button>
-      <button type="button" class="icon-button" class:active-icon={scheduleOpen} title="定时发送" aria-label="定时发送"
-        onclick={() => void toggleSchedule()}><CalendarClock size={15} /></button>
+      <button type="button" class="icon-button composer-more-toggle" class:active-icon={moreOpen}
+        title="更多操作" aria-label="更多操作" aria-expanded={moreOpen}
+        onclick={() => { moreOpen = !moreOpen }}><MoreHorizontal size={16} /></button>
+      <div class="composer-more-panel" class:open={moreOpen}>
+        <button type="button" class="icon-button" title="斜杠命令与 Skill" aria-label="斜杠命令" onclick={() => { moreOpen = false; void insertPrefix('/') }}><Terminal size={15} /></button>
+        <button type="button" class="icon-button" title="发起投票" aria-label="发起投票"
+          onclick={() => { moreOpen = false; workspace.pollModalOpen = true }}><BarChart3 size={15} /></button>
+        <button type="button" class="icon-button" class:active-icon={scheduleOpen} title="定时发送" aria-label="定时发送"
+          onclick={() => { moreOpen = false; void toggleSchedule() }}><CalendarClock size={15} /></button>
+      </div>
       {#if slowModeSec > 0}
         <span class="slow-mode-pill" title={`慢速模式：每 ${slowModeSec} 秒可发言 1 次`}><Clock size={11} /> {slowModeSec}s</span>
       {/if}

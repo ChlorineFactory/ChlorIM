@@ -229,7 +229,7 @@ export function createApp(options: ServerOptions = {}): ChiorApp {
   })
   if (!publicUploads) app.use('/uploads/*', requireSession)
   app.use('/api/*', (c, next) => bodyLimit({
-    maxSize: (c.req.path === '/api/uploads' || c.req.path === '/api/audio/transcribe') ? Math.max(uploadLimit, 12 * 1024 * 1024) + 65_536 : 1024 * 1024,
+    maxSize: c.req.path === '/api/uploads' ? Math.max(uploadLimit, 12 * 1024 * 1024) + 65_536 : 1024 * 1024,
     onError: () => fail(413, 'REQUEST_TOO_LARGE', 'Request body exceeds the limit'),
   })(c, next))
 

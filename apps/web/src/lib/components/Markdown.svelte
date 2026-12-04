@@ -33,8 +33,21 @@
       } catch { copyBtn.textContent = '复制失败' }
       setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = '复制' }, 1500)
     }
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      const spoiler = (event.target as HTMLElement).closest<HTMLElement>('.spoiler')
+      if (!spoiler) return
+      event.preventDefault()
+      spoiler.classList.toggle('revealed')
+    }
     node.addEventListener('click', click)
-    return { destroy: () => node.removeEventListener('click', click) }
+    node.addEventListener('keydown', keydown)
+    return {
+      destroy: () => {
+        node.removeEventListener('click', click)
+        node.removeEventListener('keydown', keydown)
+      },
+    }
   }
 </script>
 

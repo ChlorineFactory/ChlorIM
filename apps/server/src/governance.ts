@@ -6,7 +6,7 @@ import {
 import type { PolicyAction, PolicyRule, Skill, UsageSummary } from '@chiorim/shared'
 import type { App, Services } from './app.js'
 import { adminOnly } from './auth.js'
-import { bots, policyRules, providers, skills, usageLogs, users } from './db.js'
+import { bots, policyRules, skills, usageLogs, users } from './db.js'
 import type { Database, PolicyRuleRow } from './db.js'
 import { body, fail } from './errors.js'
 
@@ -223,7 +223,7 @@ export function createGovernance(db: Database) {
 
 export type GovernanceService = ReturnType<typeof createGovernance>
 
-export function registerGovernance(app: App, { db, secret, governance, audit }: Services) {
+export function registerGovernance(app: App, { db, governance, audit }: Services) {
   // Token usage ledger
   app.get('/api/usage/summary', c => {
     const days = Number(c.req.query('days')) || 7
@@ -321,36 +321,5 @@ export function registerGovernance(app: App, { db, secret, governance, audit }: 
     if (!user.is_admin && existing.created_by !== user.id) fail(403, 'FORBIDDEN', 'Skill author or admin required')
     db.delete(skills).where(eq(skills.id, existing.id)).run()
     return c.json({ ok: true as const })
-  })
-
-  // Optional Whisper audio transcription proxy using a configured OpenAI-compatible Provider
-  app.post('/api/audio/transcribe', async c => {
-    const form = await c.req.formData().catch(() => null)
-    const file = form?.get('file')
-    if (!(file instanceof File) || file.size === 0) fail(400, 'AUDIO_REQUIRED', 'An audio file is required')
-    if (file.size > 12 * 1024 * 1024) fail(413, 'AUDIO_TOO_LARGE', 'Audio file exceeds 12 MiB limit')
-
-    const requestedProviderId = typeof form?.get('provider_id') === 'string' ? String(form.get('provider_id')) : undefined
-    const model = (typeof form?.get('model') === 'string' && String(form.get('model')).trim()) || 'whisper-1'
-    const provider = requestedProviderId
-      ? db.select().from(providers).where(and(eq(providers.id, requestedProviderId), eq(providers.type, 'openai_compat'))).get()
-      : db.select().from(providers).where(eq(providers.type, 'openai_compat')).get()
-    if (!provider) fail(400, 'NO_WHISPER_PROVIDER', 'No OpenAI-compatible Provider configured for Whisper transcription')
-
-    const apiKey = secret.decrypt(provider.api_key_enc)
-    const upstreamForm = new FormData()
-    upstreamForm.append('file', file, file.name || 'voice.webm')
-    upstreamForm.append('model', model)
-    const base = provider.base_url.replace(/\/+$/, '').replace(/\/chat\/completions$/, '')
-    const url = base.endsWith('/audio/transcriptions') ? base : `${base}/audio/transcriptions`
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
-      body: upstreamForm,
-      signal: AbortSignal.timeout(30_000),
-    })
-    if (!res.ok) fail(502, 'TRANSCRIBE_FAILED', `Upstream transcription returned HTTP ${res.status}`)
-    const data = await res.json().catch(() => ({})) as { text?: unknown }
-    return c.json({ text: typeof data.text === 'string' ? data.text.trim() : '' })
   })
 }

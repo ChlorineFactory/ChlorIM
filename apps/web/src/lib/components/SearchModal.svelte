@@ -126,7 +126,8 @@
   }
 </script>
 
-<dialog bind:this={dialog} class="search-dialog" aria-label="搜索与快速跳转" oncancel={(event) => { event.preventDefault(); close() }}>
+<dialog bind:this={dialog} class="search-dialog" aria-labelledby="search-dialog-title" oncancel={(event) => { event.preventDefault(); close() }}>
+  <h2 id="search-dialog-title" class="sr-only">搜索与快速跳转</h2>
   <div class="search-top">
     <Search size={18} />
     <input bind:this={input} bind:value={query} oninput={onInput}

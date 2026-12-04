@@ -5,12 +5,7 @@
   import { markdownSummary } from '$lib/markdown'
   import type { Workspace } from '$lib/stores/workspace.svelte'
   import Avatar from './Avatar.svelte'
-  import ArtifactDrawer from './ArtifactDrawer.svelte'
-  import CodeDrawer from './CodeDrawer.svelte'
-  import GitDiffDrawer from './GitDiffDrawer.svelte'
-  import InboxDrawer from './InboxDrawer.svelte'
-  import MemoryDrawer from './MemoryDrawer.svelte'
-  import TerminalDrawer from './TerminalDrawer.svelte'
+  import { loadWorkbench } from '$lib/lazy'
 
   let { workspace, channel, canManage, preview }: {
     workspace: Workspace
@@ -20,6 +15,11 @@
   } = $props()
 
   let fileFilter = $state<'all' | 'image' | 'file'>('all')
+  // 工作台抽屉按需加载；非工作台模式（置顶 / 文件 / 收藏）走下方静态内容。
+  let lazyRetry = $state(0)
+  const workbenchLoader = $derived(loadWorkbench(workspace.rightMode, lazyRetry))
+  const workbenchProps = $derived(workspace.rightMode === 'inbox' ? { workspace } : { workspace, channel })
+
   const filteredFiles = $derived(workspace.files.filter(item => {
     if (fileFilter === 'image') return imageMime(item.attachment.mime)
     if (fileFilter === 'file') return !imageMime(item.attachment.mime)
@@ -27,18 +27,18 @@
   }))
 </script>
 
-{#if workspace.rightMode === 'code'}
-  <CodeDrawer {workspace} {channel} />
-{:else if workspace.rightMode === 'git'}
-  <GitDiffDrawer {workspace} {channel} />
-{:else if workspace.rightMode === 'terminal'}
-  <TerminalDrawer {workspace} {channel} />
-{:else if workspace.rightMode === 'memory'}
-  <MemoryDrawer {workspace} {channel} />
-{:else if workspace.rightMode === 'artifacts'}
-  <ArtifactDrawer {workspace} {channel} />
-{:else if workspace.rightMode === 'inbox'}
-  <InboxDrawer {workspace} />
+{#if workbenchLoader}
+  {#await workbenchLoader}
+    <div class="lazy-pane"><span class="spinner"></span> 正在加载面板…</div>
+  {:then m}
+    {@const LazyDrawer = m.default}
+    <LazyDrawer {...workbenchProps} />
+  {:catch}
+    <div class="lazy-pane">
+      <span>面板加载失败</span>
+      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
+    </div>
+  {/await}
 {:else}
 <div class="drawer-scroll">
   {#if workspace.rightMode === 'pins'}

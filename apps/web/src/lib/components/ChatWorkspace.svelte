@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte'
   import {
     Activity, AtSign, Bell, BellOff, Bookmark, BookOpen, Code2, FolderOpen, GitBranch, Inbox, Layers, LayoutGrid, List, Menu, MessageSquare, MessageSquarePlus,
     PanelRightClose, PanelRightOpen, Pin, Plus, RotateCcw, Search, Settings2, Star, Terminal as TerminalIcon, UsersRound, X,
@@ -14,17 +15,16 @@
   import MessageFeed from './MessageFeed.svelte'
   import BoardView from './BoardView.svelte'
   import Composer from './Composer.svelte'
-  import ForwardModal from './ForwardModal.svelte'
-  import ImageLightbox from './ImageLightbox.svelte'
   import MemberList from './MemberList.svelte'
-  import PollModal from './PollModal.svelte'
   import RightDrawerContent from './RightDrawerContent.svelte'
-  import SearchModal from './SearchModal.svelte'
   import UserPopover from './UserPopover.svelte'
+  import {
+    idlePrefetch, loadForwardModal, loadImageLightbox, loadPollModal, loadSearchModal,
+    loadSettingsCenter, warmIdle,
+  } from '$lib/lazy'
   import Dialog from './Dialog.svelte'
   import Channels from '$lib/dialogs/Channels.svelte'
   import WorkspaceEditor from '$lib/dialogs/WorkspaceEditor.svelte'
-  import SettingsCenter from '$lib/dialogs/SettingsCenter.svelte'
 
   type Modal = 'new-channel' | 'dm' | 'group-dm' | 'channel-settings' | 'member' | 'attachment' | 'new-folder' | 'edit-folder'
 
@@ -45,6 +45,10 @@
   let pinBannerIdx = $state(0)
   let actionError = $state('')
   let actionBusy = $state(false)
+  // 懒加载失败后的重试计数：递增会让对应 {#await} 重新求值。
+  let lazyRetry = $state(0)
+
+  onMount(() => { warmIdle(idlePrefetch) })
 
   const channel = $derived(workspace.active)
   const canManage = $derived(Boolean(workspace.user?.is_admin || workspace.user?.id === channel?.created_by || workspace.hasPerm('manage_channel', channel)))
@@ -398,15 +402,48 @@
 </div>
 
 {#if workspace.settingsTab}
-  <SettingsCenter {workspace} close={() => { workspace.settingsTab = null }} />
+  {#await loadSettingsCenter(lazyRetry)}
+    <div class="lazy-overlay"><div class="lazy-card settings-size"><span class="spinner"></span> 正在加载设置中心…</div></div>
+  {:then m}
+    {@const LazySettings = m.default}
+    <LazySettings {workspace} close={() => { workspace.settingsTab = null }} />
+  {:catch}
+    <div class="lazy-overlay"><div class="lazy-card modal-size">
+      <span>设置中心加载失败</span>
+      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
+      <button type="button" class="button quiet compact" onclick={() => { workspace.settingsTab = null }}>关闭</button>
+    </div></div>
+  {/await}
 {/if}
 
 {#if workspace.searchOpen}
-  <SearchModal {workspace} close={() => { workspace.searchOpen = false }} />
+  {#await loadSearchModal(lazyRetry)}
+    <div class="lazy-overlay"><div class="lazy-card search-size"><span class="spinner"></span> 正在加载搜索…</div></div>
+  {:then m}
+    {@const LazySearch = m.default}
+    <LazySearch {workspace} close={() => { workspace.searchOpen = false }} />
+  {:catch}
+    <div class="lazy-overlay"><div class="lazy-card modal-size">
+      <span>搜索加载失败</span>
+      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
+      <button type="button" class="button quiet compact" onclick={() => { workspace.searchOpen = false }}>关闭</button>
+    </div></div>
+  {/await}
 {/if}
 
 {#if workspace.forwardIds?.length}
-  <ForwardModal {workspace} messageIds={workspace.forwardIds} close={() => { workspace.forwardIds = null }} />
+  {#await loadForwardModal(lazyRetry)}
+    <div class="lazy-overlay"><div class="lazy-card modal-size"><span class="spinner"></span> 正在加载转发…</div></div>
+  {:then m}
+    {@const LazyForward = m.default}
+    <LazyForward {workspace} messageIds={workspace.forwardIds} close={() => { workspace.forwardIds = null }} />
+  {:catch}
+    <div class="lazy-overlay"><div class="lazy-card modal-size">
+      <span>转发面板加载失败</span>
+      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
+      <button type="button" class="button quiet compact" onclick={() => { workspace.forwardIds = null }}>关闭</button>
+    </div></div>
+  {/await}
 {/if}
 
 {#if modal}
@@ -516,11 +553,33 @@
 {/if}
 
 {#if workspace.lightbox}
-  <ImageLightbox images={workspace.lightbox.images} index={workspace.lightbox.index} onClose={() => { workspace.lightbox = null }} />
+  {#await loadImageLightbox(lazyRetry)}
+    <div class="lazy-overlay"><div class="lazy-card modal-size"><span class="spinner"></span> 正在加载预览…</div></div>
+  {:then m}
+    {@const LazyLightbox = m.default}
+    <LazyLightbox images={workspace.lightbox.images} index={workspace.lightbox.index} onClose={() => { workspace.lightbox = null }} />
+  {:catch}
+    <div class="lazy-overlay"><div class="lazy-card modal-size">
+      <span>图片预览加载失败</span>
+      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
+      <button type="button" class="button quiet compact" onclick={() => { workspace.lightbox = null }}>关闭</button>
+    </div></div>
+  {/await}
 {/if}
 
 <UserPopover {workspace} />
 
 {#if workspace.pollModalOpen && channel}
-  <PollModal {workspace} channelId={channel.id} threadRootId={workspace.threadId} close={() => { workspace.pollModalOpen = false }} />
+  {#await loadPollModal(lazyRetry)}
+    <div class="lazy-overlay"><div class="lazy-card modal-size"><span class="spinner"></span> 正在加载投票…</div></div>
+  {:then m}
+    {@const LazyPoll = m.default}
+    <LazyPoll {workspace} channelId={channel.id} threadRootId={workspace.threadId} close={() => { workspace.pollModalOpen = false }} />
+  {:catch}
+    <div class="lazy-overlay"><div class="lazy-card modal-size">
+      <span>投票面板加载失败</span>
+      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
+      <button type="button" class="button quiet compact" onclick={() => { workspace.pollModalOpen = false }}>关闭</button>
+    </div></div>
+  {/await}
 {/if}

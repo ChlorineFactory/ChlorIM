@@ -48,7 +48,7 @@ const parser = new Marked({
       const match = /^@([a-z0-9_-]{2,32})(?![a-z0-9_-])/i.exec(src)
       return match ? { type: 'mention', raw: match[0], text: match[0] } : undefined
     },
-    renderer(token) { return `<span class="mention">${escape(String(token.text))}</span>` },
+    renderer(token) { return `<button type="button" class="mention">${escape(String(token.text))}</button>` },
   }, {
     name: 'spoiler',
     level: 'inline',
