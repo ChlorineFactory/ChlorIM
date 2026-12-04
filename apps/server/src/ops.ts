@@ -10,7 +10,7 @@ import { adminOnly } from './auth.js'
 import { bots, queuedRuns, users } from './db.js'
 import { ApiFailure } from './errors.js'
 
-export const CURRENT_VERSION = '0.9.0'
+export const CURRENT_VERSION = '1.0.0'
 const MAX_LOGS = 500
 const RELEASE_REPO = 'ChlorineFactory/ChlorIM'
 
@@ -53,7 +53,7 @@ function compareSemver(a: string, b: string): number {
   return 0
 }
 
-export function registerOps(app: App, { db, sqlite, realtime, engine, localRunner, dataDir, opsLog }: Services) {
+export function registerOps(app: App, { db, sqlite, realtime, engine, localRunner, dataDir, opsLog, audit }: Services) {
   let cachedVersion: SystemVersion | undefined
 
   app.get('/api/admin/ops/overview', c => {
@@ -189,6 +189,7 @@ export function registerOps(app: App, { db, sqlite, realtime, engine, localRunne
       const bytes = readFileSync(archivePath)
       const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
       opsLog.log('info', 'system', `Admin exported system backup (${Math.round(bytes.length / 1024)} KiB)`)
+      audit.record(c.get('user').id, 'system.backup', 'system', null, `导出在线热备 (${Math.round(bytes.length / 1024)} KiB)`)
       c.header('Content-Type', 'application/gzip')
       c.header('Content-Disposition', `attachment; filename="chiorim-backup-${stamp}.tar.gz"`)
       c.header('Cache-Control', 'no-store')

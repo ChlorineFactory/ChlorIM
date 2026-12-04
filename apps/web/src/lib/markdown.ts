@@ -49,6 +49,18 @@ const parser = new Marked({
       return match ? { type: 'mention', raw: match[0], text: match[0] } : undefined
     },
     renderer(token) { return `<span class="mention">${escape(String(token.text))}</span>` },
+  }, {
+    name: 'spoiler',
+    level: 'inline',
+    start(src) {
+      const idx = src.indexOf('||')
+      return idx >= 0 ? idx : undefined
+    },
+    tokenizer(src) {
+      const match = /^\|\|([^\n|][^|\n]*?)\|\|/.exec(src)
+      return match ? { type: 'spoiler', raw: match[0], text: match[1] } : undefined
+    },
+    renderer(token) { return `<span class="spoiler" tabindex="0" title="点击显示隐藏内容">${escape(String(token.text))}</span>` },
   }],
 })
 
@@ -68,7 +80,7 @@ export function renderMarkdown(content: string) {
   const html = DOMPurify.sanitize(parser.parse(content, { async: false }), {
     ALLOWED_TAGS: ['p', 'br', 'span', 'a', 'div', 'blockquote', 'pre', 'code', 'strong', 'em', 'del', 'b', 'i',
       'ul', 'li', 'ol', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'button'],
-    ALLOWED_ATTR: ['href', 'target', 'rel', 'class', 'start', 'type', 'align'],
+    ALLOWED_ATTR: ['href', 'target', 'rel', 'class', 'start', 'type', 'align', 'tabindex', 'title'],
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
     ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/(?!\/)|#)/i,

@@ -1,10 +1,28 @@
-import { and, desc, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, lte, or, sql } from 'drizzle-orm'
 import { bookmarkCreateSchema, searchQuerySchema } from '@chiorim/shared'
 import type { App, Services } from './app.js'
-import { bookmarks, channelMembers, channels, messages } from './db.js'
+import { bookmarks, channels, messages, users } from './db.js'
 import { body, fail, parse } from './errors.js'
 
-export function registerDiscovery(app: App, { chat, db, permissions }: Services) {
+function buildFtsQuery(raw: string): string | null {
+  const tokens = raw.trim().split(/\s+/).map(t => t.replace(/["'*^():-]/g, '').trim()).filter(Boolean)
+  if (!tokens.length) return null
+  // Use FTS5 prefix queries for word tokens (Latin/digits/CJK); LIKE is also combined for CJK substring safety.
+  return tokens.map(t => `"${t}"*`).join(' AND ')
+}
+
+function buildSnippet(content: string, query: string): string {
+  const clean = content.replace(/\s+/g, ' ').trim()
+  if (!query.trim()) return clean.slice(0, 180)
+  const lower = clean.toLowerCase()
+  const idx = lower.indexOf(query.trim().toLowerCase())
+  if (idx < 0) return clean.slice(0, 180)
+  const start = Math.max(0, idx - 40)
+  const end = Math.min(clean.length, idx + query.length + 80)
+  return (start > 0 ? '…' : '') + clean.slice(start, end) + (end < clean.length ? '…' : '')
+}
+
+export function registerDiscovery(app: App, { chat, db, sqlite }: Services) {
   function accessMessage(id: string, userId: string) {
     const message = chat.messageRow(id)
     chat.access(message.channel_id, userId)
@@ -16,18 +34,70 @@ export function registerDiscovery(app: App, { chat, db, permissions }: Services)
     const userId = c.get('user').id
     if (input.channel_id) chat.access(input.channel_id, userId)
     const allowedIds = new Set(chat.visible(userId).map(r => r.id))
-    const query = '%' + input.q.replace(/[\\%_]/g, '\\$&') + '%'
+
+    let authorId = input.author_id
+    if (!authorId && input.from) {
+      const target = db.select({ id: users.id }).from(users)
+        .where(eq(users.username, input.from.replace(/^@/, '').toLowerCase())).get()
+      if (!target) return c.json([])
+      authorId = target.id
+    }
+
+    let ftsIds: string[] = []
+    if (input.q) {
+      const ftsQuery = buildFtsQuery(input.q)
+      if (ftsQuery) {
+        try {
+          const matched = sqlite.prepare('SELECT message_id FROM messages_fts WHERE messages_fts MATCH ? LIMIT 400').all(ftsQuery) as Array<{ message_id: string }>
+          ftsIds = matched.map(r => r.message_id)
+        } catch {
+          ftsIds = []
+        }
+      }
+    }
+
+    const queryLike = '%' + input.q.replace(/[\\%_]/g, '\\$&') + '%'
+    const textFilter = input.q
+      ? (ftsIds.length
+          ? or(inArray(messages.id, ftsIds), sql`${messages.content} LIKE ${queryLike} ESCAPE '\\'`)
+          : sql`${messages.content} LIKE ${queryLike} ESCAPE '\\'`)
+      : undefined
+
     const hasAttachments = sql`exists(select 1 from json_each(${messages.blocks_json}) as b where json_extract(b.value, '$.type') = 'attachment')`
+    const hasFilter = input.has === 'image'
+      ? sql`exists(select 1 from json_each(${messages.blocks_json}) as b where json_extract(b.value, '$.type') = 'attachment' and json_extract(b.value, '$.mime') LIKE 'image/%')`
+      : input.has === 'audio'
+        ? sql`exists(select 1 from json_each(${messages.blocks_json}) as b where json_extract(b.value, '$.type') = 'attachment' and json_extract(b.value, '$.mime') LIKE 'audio/%')`
+        : input.has === 'video'
+          ? sql`exists(select 1 from json_each(${messages.blocks_json}) as b where json_extract(b.value, '$.type') = 'attachment' and json_extract(b.value, '$.mime') LIKE 'video/%')`
+          : input.has === 'file'
+            ? sql`exists(select 1 from json_each(${messages.blocks_json}) as b where json_extract(b.value, '$.type') = 'attachment' and json_extract(b.value, '$.mime') NOT LIKE 'image/%' and json_extract(b.value, '$.mime') NOT LIKE 'audio/%' and json_extract(b.value, '$.mime') NOT LIKE 'video/%')`
+            : input.has === 'link'
+              ? sql`(${messages.content} LIKE '%http://%' OR ${messages.content} LIKE '%https://%')`
+              : undefined
+
     const rows = db.select({ message: messages, channel_name: channels.name, channel_type: channels.type })
       .from(messages).innerJoin(channels, eq(channels.id, messages.channel_id))
-      .where(and(input.q ? sql`${messages.content} LIKE ${query} ESCAPE '\\'` : undefined,
+      .where(and(
+        textFilter,
         input.channel_id ? eq(channels.id, input.channel_id) : undefined,
-        input.author_id ? eq(messages.author_id, input.author_id) : undefined,
-        input.has_attachments === undefined ? undefined : input.has_attachments ? hasAttachments : sql`not ${hasAttachments}`))
-      .orderBy(desc(messages.created_at), desc(messages.id)).limit(input.limit * 2).all()
+        authorId ? eq(messages.author_id, authorId) : undefined,
+        input.after !== undefined ? gte(messages.created_at, input.after) : undefined,
+        input.before !== undefined ? lte(messages.created_at, input.before) : undefined,
+        hasFilter,
+        input.has_attachments === undefined ? undefined : input.has_attachments ? hasAttachments : sql`not ${hasAttachments}`,
+      ))
+      .orderBy(desc(messages.created_at), desc(messages.id))
+      .limit(input.limit * 3)
+      .all()
       .filter(({ message }) => allowedIds.has(message.channel_id))
       .slice(0, input.limit)
-    return c.json(rows.map(({ message, ...channel }) => ({ ...chat.dto(message), ...channel })))
+
+    return c.json(rows.map(({ message, ...channel }) => ({
+      ...chat.dto(message),
+      ...channel,
+      snippet: buildSnippet(message.content, input.q),
+    })))
   })
 
   app.get('/api/channels/:id/files', c => {

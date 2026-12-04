@@ -1005,7 +1005,7 @@ class ChlorIMAdapter(BasePlatformAdapter):
                     "driver": "hermes",
                     "cwd": self.cwd,
                     "allowed_roots": self.allowed_roots,
-                    "version": "0.9.0",
+                    "version": "1.0.0",
                 })
                 self._mark_connected()
                 self._ready_event.set()

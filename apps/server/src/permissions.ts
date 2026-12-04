@@ -248,7 +248,7 @@ export function createPermissionService(db: Database) {
 
 export type PermissionService = ReturnType<typeof createPermissionService>
 
-export function registerPermissions(app: App, { db, chat, realtime, permissions }: Services) {
+export function registerPermissions(app: App, { db, chat, realtime, permissions, audit }: Services) {
   function syncChannelVisibility(channelId: string) {
     const room = db.select().from(channels).where(eq(channels.id, channelId)).get()
     if (!room) return
@@ -291,6 +291,7 @@ export function registerPermissions(app: App, { db, chat, realtime, permissions 
       created_at: Date.now(),
     }).returning().get()
     realtime.publish({ type: 'roles.updated' })
+    audit.record(c.get('user').id, 'role.create', 'role', row.id, `创建角色「${row.name}」`)
     return c.json({
       id: row.id, name: row.name, color: row.color, position: row.position,
       is_default: row.is_default, permissions: row.permissions_json, member_count: 0, created_at: row.created_at,
@@ -310,6 +311,7 @@ export function registerPermissions(app: App, { db, chat, realtime, permissions 
       ...(patch.permissions !== undefined ? { permissions_json: [...new Set(patch.permissions)] } : {}),
     }).where(eq(roles.id, id)).returning().get()
     realtime.publish({ type: 'roles.updated' })
+    audit.record(c.get('user').id, 'role.update', 'role', updated.id, `更新角色「${updated.name}」权限`)
     for (const room of db.select().from(channels).all()) {
       if (room.type !== 'dm') syncChannelVisibility(room.id)
     }
@@ -348,6 +350,7 @@ export function registerPermissions(app: App, { db, chat, realtime, permissions 
     realtime.memberUpdated(targetId)
     realtime.publish({ type: 'roles.updated' })
     syncAllVisibilityForUser(targetId)
+    audit.record(c.get('user').id, 'user.roles', 'user', targetId, `调整成员 @${target.username} 的角色 (${role_ids.length} 项)`)
     return c.json({ ok: true as const, roles: permissions.rolesMapForUsers([targetId]).get(targetId) ?? [] })
   })
 
@@ -398,6 +401,7 @@ export function registerPermissions(app: App, { db, chat, realtime, permissions 
       }).run()
     }
     syncChannelVisibility(room.id)
+    audit.record(c.get('user').id, 'channel.permissions', 'channel', room.id, `修改 #${room.name} 频道权限覆写 (${targetType}:${targetId})`)
     return c.json(permissions.listOverwrites(room.id))
   })
 

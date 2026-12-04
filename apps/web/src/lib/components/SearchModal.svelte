@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
   import { ArrowRight, Hash, Paperclip, Search, X } from 'lucide-svelte'
-  import type { SearchHit } from '@chiorim/shared'
+  import type { SearchHasFilter, SearchHit } from '@chiorim/shared'
   import { errorText, searchMessages } from '$lib/api'
   import { formatStamp } from '$lib/format'
   import { markdownSummary } from '$lib/markdown'
@@ -13,15 +13,26 @@
 
   let query = $state('')
   let channelFilter = $state(untrack(() => workspace.searchChannelFilter))
+  let fromFilter = $state('')
+  let hasFilter = $state<SearchHasFilter | ''>('')
+  let dateRange = $state<'' | '24h' | '7d' | '30d'>('')
   let onlyFiles = $state(false)
   let tab = $state<'jump' | 'messages'>(untrack(() => workspace.searchChannelFilter ? 'messages' : 'jump'))
   let hits = $state<SearchHit[]>([])
   let loading = $state(false)
   let error = $state('')
-  let input: HTMLInputElement
-  let dialog: HTMLDialogElement
+  let input = $state<HTMLInputElement | undefined>(undefined)
+  let dialog = $state<HTMLDialogElement | undefined>(undefined)
   let timer: ReturnType<typeof setTimeout> | undefined
   let controller: AbortController | undefined
+
+  function highlightParts(text: string, q: string): Array<{ text: string; hit: boolean }> {
+    const clean = q.trim()
+    if (!clean) return [{ text, hit: false }]
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp(`(${escaped})`, 'gi')
+    return text.split(re).filter(Boolean).map(part => ({ text: part, hit: part.toLowerCase() === clean.toLowerCase() }))
+  }
 
   const folderMap = $derived(new Map(workspace.workspaces.map(item => [item.id, item])))
   const dmRooms = $derived(workspace.channels.filter(room => room.type === 'dm'))
@@ -55,13 +66,13 @@
   }).slice(0, 6))
 
   onMount(() => {
-    dialog.showModal()
+    dialog?.showModal()
     input?.focus()
     if (tab === 'messages') void runSearch()
     return () => {
       clearTimeout(timer)
       controller?.abort()
-      dialog.close()
+      dialog?.close()
     }
   })
 
@@ -69,12 +80,16 @@
     clearTimeout(timer)
     controller?.abort()
     const trimmed = query.trim()
-    if (!trimmed && !onlyFiles && !channelFilter) {
+    if (!trimmed && !onlyFiles && !channelFilter && !fromFilter && !hasFilter && !dateRange) {
       hits = []
       loading = false
       error = ''
       return
     }
+    const afterMs = dateRange === '24h' ? Date.now() - 86_400_000
+      : dateRange === '7d' ? Date.now() - 7 * 86_400_000
+      : dateRange === '30d' ? Date.now() - 30 * 86_400_000
+      : undefined
     controller = new AbortController()
     loading = true
     error = ''
@@ -82,6 +97,9 @@
       hits = await searchMessages({
         q: trimmed || undefined,
         channel_id: channelFilter || undefined,
+        from: fromFilter || undefined,
+        has: hasFilter || undefined,
+        after: afterMs,
         has_attachments: onlyFiles ? true : undefined,
         limit: 40,
       }, controller.signal)
@@ -139,6 +157,26 @@
               {/each}
             </optgroup>
           {/if}
+        </select>
+        <select bind:value={fromFilter} onchange={() => void runSearch()} aria-label="按发送人过滤">
+          <option value="">全部发送人</option>
+          {#each workspace.allMembers as m (m.id)}
+            <option value={m.username}>{m.display_name} (@{m.username})</option>
+          {/each}
+        </select>
+        <select bind:value={hasFilter} onchange={() => void runSearch()} aria-label="按内容类型过滤">
+          <option value="">全部类型</option>
+          <option value="image">含图片</option>
+          <option value="audio">含语音/音频</option>
+          <option value="video">含视频</option>
+          <option value="file">含文件</option>
+          <option value="link">含链接</option>
+        </select>
+        <select bind:value={dateRange} onchange={() => void runSearch()} aria-label="按时间过滤">
+          <option value="">全部时间</option>
+          <option value="24h">近 24 小时</option>
+          <option value="7d">近 7 天</option>
+          <option value="30d">近 30 天</option>
         </select>
         <label class="chip-toggle">
           <input type="checkbox" bind:checked={onlyFiles} onchange={() => void runSearch()} />
@@ -201,6 +239,7 @@
       {:else}
         {#each hits as hit (hit.id)}
           {@const groupName = folderNameOf(hit.channel_id)}
+          {@const excerpt = hit.snippet || markdownSummary(hit.content) || hit.blocks.filter(b => b.type === 'attachment').map(b => `[附件: ${b.name}]`).join(' ')}
           <button type="button" class="search-hit" onclick={() => void jump(hit)}>
             <div class="search-hit-head">
               <Avatar user={hit.author} size={20} />
@@ -208,7 +247,11 @@
               <span class="search-hit-room"><Hash size={11} />{groupName ? `${groupName} / ` : ''}{hit.channel_name || '私聊'}</span>
               <time>{formatStamp(hit.created_at)}</time>
             </div>
-            <p>{markdownSummary(hit.content) || hit.blocks.filter(b => b.type === 'attachment').map(b => `[附件: ${b.name}]`).join(' ')}</p>
+            <p>
+              {#each highlightParts(excerpt, query) as seg}
+                {#if seg.hit}<mark class="search-mark">{seg.text}</mark>{:else}{seg.text}{/if}
+              {/each}
+            </p>
           </button>
         {/each}
       {/if}

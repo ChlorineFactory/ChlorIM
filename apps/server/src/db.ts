@@ -5,7 +5,7 @@ import type SQLite from 'better-sqlite3'
 import type { BetterSQLite3Database, drizzle as BetterDrizzle } from 'drizzle-orm/better-sqlite3'
 import { index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
-import type { BoardStatus, BridgeRuntime, ChannelPermission, DriverName, MessageBlock, NotifyLevel, PermissionMode, PresenceStatus } from '@chiorim/shared'
+import type { BoardPriority, BoardStage, BoardStatus, BridgeRuntime, ChannelPermission, DriverName, MessageBlock, NotifyLevel, PermissionMode, PresenceStatus } from '@chiorim/shared'
 
 export const users = sqliteTable('users', {
   id: text().primaryKey(), kind: text({ enum: ['human', 'bot'] }).notNull(),
@@ -94,11 +94,15 @@ export const messages = sqliteTable('messages', {
   status: text({ enum: ['streaming', 'done', 'aborted', 'error'] }).notNull().default('done'),
   error_message: text(),
   board_status: text({ enum: ['open', 'done'] }).$type<BoardStatus>(),
+  board_stage: text({ enum: ['todo', 'doing', 'review', 'done'] }).$type<BoardStage>(),
+  board_priority: text({ enum: ['p0', 'p1', 'p2'] }).$type<BoardPriority>(),
+  board_tags_json: text({ mode: 'json' }).$type<string[]>().notNull().default([]),
   webhook_name: text(),
   bot_hop_count: integer().notNull().default(0),
   council_group_id: text(),
   forked_from_message_id: text().references((): AnySQLiteColumn => messages.id, { onDelete: 'set null' }),
   assignee_bot_id: text().references(() => users.id, { onDelete: 'set null' }),
+  assignee_user_id: text().references(() => users.id, { onDelete: 'set null' }),
   created_at: integer().notNull(), updated_at: integer().notNull(),
 }, t => [
   index('messages_channel_thread_time').on(t.channel_id, t.thread_root_id, t.created_at, t.id),
@@ -262,7 +266,7 @@ export const channelPermissionOverwrites = sqliteTable('channel_permission_overw
 export const inboxItems = sqliteTable('inbox_items', {
   id: text().primaryKey(),
   user_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
-  kind: text({ enum: ['mention', 'reply', 'thread', 'approval'] }).notNull(),
+  kind: text({ enum: ['mention', 'reply', 'thread', 'approval', 'task', 'reminder'] }).notNull(),
   channel_id: text().notNull().references(() => channels.id, { onDelete: 'cascade' }),
   message_id: text().notNull().references(() => messages.id, { onDelete: 'cascade' }),
   actor_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
@@ -270,6 +274,78 @@ export const inboxItems = sqliteTable('inbox_items', {
   read_at: integer(),
   created_at: integer().notNull(),
 }, t => [index('inbox_items_user').on(t.user_id, t.read_at, t.created_at)])
+export const messageEdits = sqliteTable('message_edits', {
+  id: text().primaryKey(),
+  message_id: text().notNull().references(() => messages.id, { onDelete: 'cascade' }),
+  editor_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  previous_content: text().notNull(),
+  edited_at: integer().notNull(),
+}, t => [index('message_edits_msg').on(t.message_id, t.edited_at)])
+export const linkPreviews = sqliteTable('link_previews', {
+  url: text().primaryKey(),
+  title: text().notNull().default(''),
+  description: text().notNull().default(''),
+  site_name: text().notNull().default(''),
+  image_url: text(),
+  fetched_at: integer().notNull(),
+})
+export const polls = sqliteTable('polls', {
+  id: text().primaryKey(),
+  message_id: text().notNull().unique().references(() => messages.id, { onDelete: 'cascade' }),
+  channel_id: text().notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  question: text().notNull(),
+  options_json: text({ mode: 'json' }).$type<string[]>().notNull(),
+  multi_select: integer({ mode: 'boolean' }).notNull().default(false),
+  anonymous: integer({ mode: 'boolean' }).notNull().default(false),
+  closed_at: integer(),
+  created_by: text().notNull().references(() => users.id),
+  created_at: integer().notNull(),
+})
+export const pollVotes = sqliteTable('poll_votes', {
+  poll_id: text().notNull().references(() => polls.id, { onDelete: 'cascade' }),
+  option_index: integer().notNull(),
+  user_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  created_at: integer().notNull(),
+}, t => [primaryKey({ columns: [t.poll_id, t.option_index, t.user_id] })])
+export const stickers = sqliteTable('stickers', {
+  id: text().primaryKey(),
+  name: text().notNull(),
+  pack: text().notNull().default('默认表情包'),
+  url: text().notNull(),
+  mime: text().notNull(),
+  created_by: text().notNull().references(() => users.id),
+  created_at: integer().notNull(),
+})
+export const auditLogs = sqliteTable('audit_logs', {
+  id: text().primaryKey(),
+  actor_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  action: text().notNull(),
+  target_type: text().notNull(),
+  target_id: text(),
+  summary: text().notNull(),
+  created_at: integer().notNull(),
+}, t => [index('audit_logs_time').on(t.created_at)])
+export const scheduledMessages = sqliteTable('scheduled_messages', {
+  id: text().primaryKey(),
+  channel_id: text().notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  thread_root_id: text().references(() => messages.id, { onDelete: 'cascade' }),
+  author_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  content: text().notNull(),
+  blocks_json: text({ mode: 'json' }).$type<MessageBlock[]>().notNull().default([]),
+  send_at: integer().notNull(),
+  status: text({ enum: ['pending', 'sent', 'cancelled'] }).notNull().default('pending'),
+  created_at: integer().notNull(),
+}, t => [index('scheduled_messages_due').on(t.status, t.send_at)])
+export const messageReminders = sqliteTable('message_reminders', {
+  id: text().primaryKey(),
+  user_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  channel_id: text().notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  message_id: text().notNull().references(() => messages.id, { onDelete: 'cascade' }),
+  note: text().notNull().default(''),
+  remind_at: integer().notNull(),
+  fired_at: integer(),
+  created_at: integer().notNull(),
+}, t => [index('message_reminders_due').on(t.fired_at, t.remind_at)])
 
 const migrations = [`
 CREATE TABLE users (
@@ -582,6 +658,120 @@ CREATE TABLE inbox_items (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX inbox_items_user ON inbox_items(user_id, read_at, created_at);
+`, `
+ALTER TABLE messages ADD COLUMN assignee_user_id TEXT REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE messages ADD COLUMN board_stage TEXT CHECK(board_stage IN ('todo', 'doing', 'review', 'done'));
+ALTER TABLE messages ADD COLUMN board_priority TEXT CHECK(board_priority IN ('p0', 'p1', 'p2'));
+ALTER TABLE messages ADD COLUMN board_tags_json TEXT NOT NULL DEFAULT '[]';
+UPDATE messages SET board_stage = CASE WHEN board_status = 'done' THEN 'done' WHEN board_status = 'open' THEN 'todo' ELSE NULL END;
+
+CREATE TABLE inbox_items_v10 (
+  id TEXT PRIMARY KEY NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('mention', 'reply', 'thread', 'approval', 'task', 'reminder')),
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  actor_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  excerpt TEXT NOT NULL DEFAULT '',
+  read_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+INSERT INTO inbox_items_v10 SELECT * FROM inbox_items;
+DROP TABLE inbox_items;
+ALTER TABLE inbox_items_v10 RENAME TO inbox_items;
+CREATE INDEX inbox_items_user ON inbox_items(user_id, read_at, created_at);
+
+CREATE TABLE message_edits (
+  id TEXT PRIMARY KEY NOT NULL,
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  editor_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  previous_content TEXT NOT NULL,
+  edited_at INTEGER NOT NULL
+);
+CREATE INDEX message_edits_msg ON message_edits(message_id, edited_at);
+
+CREATE TABLE link_previews (
+  url TEXT PRIMARY KEY NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  site_name TEXT NOT NULL DEFAULT '',
+  image_url TEXT,
+  fetched_at INTEGER NOT NULL
+);
+
+CREATE TABLE polls (
+  id TEXT PRIMARY KEY NOT NULL,
+  message_id TEXT UNIQUE NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  question TEXT NOT NULL,
+  options_json TEXT NOT NULL,
+  multi_select INTEGER NOT NULL DEFAULT 0,
+  anonymous INTEGER NOT NULL DEFAULT 0,
+  closed_at INTEGER,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE poll_votes (
+  poll_id TEXT NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+  option_index INTEGER NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (poll_id, option_index, user_id)
+);
+
+CREATE TABLE stickers (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  pack TEXT NOT NULL DEFAULT '默认表情包',
+  url TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL
+);
+`, `
+CREATE TABLE audit_logs (
+  id TEXT PRIMARY KEY NOT NULL,
+  actor_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  action TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  target_id TEXT,
+  summary TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX audit_logs_time ON audit_logs(created_at);
+
+CREATE TABLE scheduled_messages (
+  id TEXT PRIMARY KEY NOT NULL,
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  thread_root_id TEXT REFERENCES messages(id) ON DELETE CASCADE,
+  author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  blocks_json TEXT NOT NULL DEFAULT '[]',
+  send_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'sent', 'cancelled')),
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX scheduled_messages_due ON scheduled_messages(status, send_at);
+
+CREATE TABLE message_reminders (
+  id TEXT PRIMARY KEY NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  note TEXT NOT NULL DEFAULT '',
+  remind_at INTEGER NOT NULL,
+  fired_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX message_reminders_due ON message_reminders(fired_at, remind_at);
+
+CREATE VIRTUAL TABLE messages_fts USING fts5(
+  message_id UNINDEXED,
+  content,
+  tokenize = 'unicode61'
+);
+INSERT INTO messages_fts(message_id, content) SELECT id, content FROM messages WHERE content <> '';
 `]
 
 export type Database = BetterSQLite3Database
@@ -677,3 +867,10 @@ export type ImBridgeRow = typeof imBridges.$inferSelect
 export type RoleRow = typeof roles.$inferSelect
 export type ChannelPermissionOverwriteRow = typeof channelPermissionOverwrites.$inferSelect
 export type InboxItemRow = typeof inboxItems.$inferSelect
+export type MessageEditRow = typeof messageEdits.$inferSelect
+export type LinkPreviewRow = typeof linkPreviews.$inferSelect
+export type PollRow = typeof polls.$inferSelect
+export type StickerRow = typeof stickers.$inferSelect
+export type AuditLogRow = typeof auditLogs.$inferSelect
+export type ScheduledMessageRow = typeof scheduledMessages.$inferSelect
+export type MessageReminderRow = typeof messageReminders.$inferSelect

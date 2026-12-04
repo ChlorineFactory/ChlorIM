@@ -180,7 +180,7 @@ function readLocalFile(filePath: string, maxBytes = MAX_FILE_BYTES) {
   }
 }
 
-export function registerWorkbench(app: App, { db, chat, realtime, localRunner, permissions }: Services) {
+export function registerWorkbench(app: App, { db, chat, realtime, localRunner, permissions, audit }: Services) {
   function resolveTarget(channelId: string, user: User):
     | { kind: 'local'; rootReal: string; rootDisplay: string }
     | { kind: 'bridge'; botId: string; rootDisplay: string } {
@@ -465,6 +465,7 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner, p
     }
     const hashRes = await runGit(repoRoot, ['rev-parse', '--short', 'HEAD'])
     const summary = commitRes.stdout.trim().split('\n')[0]?.slice(0, 500) || input.message.split('\n')[0]
+    audit.record(user.id, 'git.commit', 'channel', c.req.param('id'), `Git Commit ${hashRes.stdout.trim()}: ${input.message.split('\n')[0]}`)
     return c.json({ ok: true as const, hash: hashRes.stdout.trim(), summary })
   })
 
@@ -477,6 +478,7 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner, p
     const args = input.create ? ['checkout', '-b', input.branch] : ['checkout', input.branch]
     const res = await runGit(repoRoot, args)
     if (res.code !== 0) fail(400, 'GIT_CHECKOUT_FAILED', (res.stderr || res.stdout).trim().slice(0, 500) || 'Failed to switch branch')
+    audit.record(c.get('user').id, 'git.checkout', 'channel', c.req.param('id'), `Git 切换分支 ${input.branch}${input.create ? ' (新建)' : ''}`)
     return c.json({ ok: true as const })
   })
 
@@ -502,6 +504,7 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner, p
       if (stat.isSymbolicLink()) fail(400, 'INVALID_PATH', 'Refusing to delete symbolic link')
       rmSync(candidate, { recursive: true, force: false })
     }
+    audit.record(c.get('user').id, 'git.discard', 'channel', c.req.param('id'), `Git 丢弃文件改动: ${input.path}`)
     return c.json({ ok: true as const })
   })
 }

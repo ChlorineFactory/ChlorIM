@@ -5,8 +5,9 @@ import {
   okResponseSchema, sendMessageSchema, userSchema, workspaceListSchema,
 } from '@chiorim/shared'
 import type {
-  Attachment, BoardStatus, Bookmark, BridgeRuntime, Channel, ChannelFile, ChannelPermission, ClientDown, ClientUp,
-  InboxItem, Member, Message, NotifyLevel, ReadReceipt, RegisterRequest, Role, SendMessageRequest, Skill, User, Workspace as FolderWorkspace,
+  Attachment, BoardPriority, BoardStage, BoardStatus, Bookmark, BridgeRuntime, Channel, ChannelFile, ChannelPermission,
+  ClientDown, ClientUp, CodeQuoteBlock, InboxItem, Member, Message, NotifyLevel, ReadReceipt, RegisterRequest, Role,
+  SendMessageRequest, Skill, Sticker, User, Workspace as FolderWorkspace,
 } from '@chiorim/shared'
 import {
   addPin, api, ApiFailure, createGroupDm, errorText, forkMessage, getSession, listBookmarks, listChannelFiles,
@@ -75,10 +76,14 @@ export class Workspace {
   details = $state<Record<string, Message | null>>({})
   pending = $state<PendingMessage[]>([])
   typing = $state<Record<string, string[]>>({})
-  drafts = new SvelteMap<string, { text: string; attachments: Attachment[] }>()
+  drafts = new SvelteMap<string, { text: string; attachments: Attachment[]; codeQuotes?: CodeQuoteBlock[] }>()
   replyingTo = $state<Record<string, Message | null>>({})
   highlightedId = $state<string | null>(null)
   unreadStartId = $state<Record<string, string | null>>({})
+  popoverUser = $state<{ userId: string; x: number; y: number } | null>(null)
+  lightbox = $state<{ images: Attachment[]; index: number } | null>(null)
+  codeJumpTarget = $state<{ relPath: string; startLine?: number; endLine?: number } | null>(null)
+  pollModalOpen = $state(false)
 
   // Side drawer caches & Phase A IM state
   pins = $state<Message[]>([])
@@ -540,8 +545,14 @@ export class Workspace {
 
   private maybeNotify(message: Message) {
     if (message.author_id === this.user?.id) return
+    if (this.user?.dnd_until && this.user.dnd_until > Date.now()) return
     const room = this.channels.find(item => item.id === message.channel_id)
-    if (!room || room.muted) return
+    if (!room || room.muted || room.notify_level === 'mute') return
+    if (room.notify_level === 'mentions') {
+      const me = this.user?.username?.toLowerCase()
+      const hit = Boolean(me && (message.content.toLowerCase().includes(`@${me}`) || /@(?:all|here|everyone)\b/i.test(message.content)))
+      if (!hit) return
+    }
     const hidden = document.visibilityState !== 'visible'
     if (!hidden && message.channel_id === this.activeId) return
     if (this.soundNotify) this.playChime()
@@ -992,6 +1003,65 @@ export class Workspace {
       messagePatchSchema.parse({ board_status }),
     )
     this.applyMessage(updated)
+  }
+
+  async updateBoardCard(message: Message, patch: {
+    board_stage?: BoardStage | null
+    board_priority?: BoardPriority | null
+    board_tags?: string[]
+    assignee_user_id?: string | null
+    assignee_bot_id?: string | null
+  }) {
+    const updated = await api(
+      `/messages/${message.id}`, messageSchema, 'PATCH',
+      messagePatchSchema.parse(patch),
+    )
+    this.applyMessage(updated)
+    if (patch.assignee_bot_id) {
+      this.toast('已指派 Bot 在 Thread 中自动处理', 'success')
+    } else if (patch.assignee_user_id) {
+      const target = this.directory[patch.assignee_user_id]?.display_name ?? '成员'
+      this.toast(`已指派任务给 ${target}`, 'success')
+    }
+  }
+
+  openUserPopover(userId: string, event: MouseEvent) {
+    this.popoverUser = { userId, x: event.clientX, y: event.clientY }
+  }
+
+  openLightbox(images: Attachment[], index = 0) {
+    if (!images.length) return
+    this.lightbox = { images, index }
+  }
+
+  jumpToCode(relPath: string, startLine?: number, endLine?: number) {
+    this.codeJumpTarget = { relPath, startLine, endLine }
+    this.rightMode = 'code'
+  }
+
+  addCodeQuoteToDraft(channelId: string, threadId: string | null, quote: CodeQuoteBlock) {
+    const key = scopeKey(channelId, threadId)
+    const current = this.drafts.get(key) ?? { text: '', attachments: [], codeQuotes: [] }
+    const quotes = [...(current.codeQuotes ?? []), quote].slice(-5)
+    this.drafts.set(key, { ...current, codeQuotes: quotes })
+  }
+
+  async sendSticker(channelId: string, threadId: string | null, sticker: Sticker) {
+    const created = await api(`/channels/${channelId}/messages`, messageSchema, 'POST', {
+      content: '',
+      thread_root_id: threadId ?? null,
+      sticker_id: sticker.id,
+    })
+    this.applyMessage(created, true)
+  }
+
+  async sendVoice(channelId: string, threadId: string | null, attachment: Attachment) {
+    const created = await api(`/channels/${channelId}/messages`, messageSchema, 'POST', {
+      content: '',
+      thread_root_id: threadId ?? null,
+      attachments: [attachment],
+    })
+    this.applyMessage(created, true)
   }
 
   async assignBoardBot(message: Message, assignee_bot_id: string | null) {

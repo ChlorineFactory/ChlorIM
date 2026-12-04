@@ -3,6 +3,9 @@ import { z } from 'zod'
 export const userKindSchema = z.enum(['human', 'bot'])
 export const presenceStatusSchema = z.enum(['online', 'busy', 'away'])
 export const boardStatusSchema = z.enum(['open', 'done'])
+export const boardStageSchema = z.enum(['todo', 'doing', 'review', 'done'])
+export const boardPrioritySchema = z.enum(['p0', 'p1', 'p2'])
+export const searchHasFilterSchema = z.enum(['image', 'audio', 'video', 'file', 'link'])
 export const channelTypeSchema = z.enum(['public', 'private', 'dm', 'board'])
 export const providerTypeSchema = z.enum(['openai_compat', 'anthropic', 'gemini'])
 export const botModeSchema = z.enum(['provider', 'local', 'bridge'])
@@ -193,6 +196,7 @@ export const attachmentSchema = z.object({
   url: z.string().regex(/^\/uploads\/[a-f0-9]{32}$/),
   name: z.string().min(1).max(255), mime: z.string().min(1).max(128),
   size: z.number().int().nonnegative(),
+  duration_ms: z.number().int().nonnegative().optional(),
 })
 export const toolSchema = z.object({
   id: idSchema, name: z.string().min(1).max(256), input: z.unknown().optional(),
@@ -227,17 +231,58 @@ export const forwardBlockSchema = z.object({
   title: z.string().max(200),
   items: z.array(forwardItemSchema).min(1).max(50),
 })
+export const linkPreviewBlockSchema = z.object({
+  type: z.literal('link_preview'),
+  url: z.string().max(2048),
+  title: z.string().max(500),
+  description: z.string().max(1000),
+  site_name: z.string().max(200),
+  image_url: z.string().max(2048).nullable(),
+})
+export const pollOptionStateSchema = z.object({
+  text: z.string().min(1).max(200),
+  votes: z.number().int().nonnegative(),
+  user_ids: z.array(idSchema),
+})
+export const pollBlockSchema = z.object({
+  type: z.literal('poll'),
+  poll_id: idSchema,
+  question: z.string().min(1).max(500),
+  options: z.array(pollOptionStateSchema).min(2).max(12),
+  multi_select: z.boolean(),
+  anonymous: z.boolean(),
+  closed_at: timestampSchema.nullable(),
+  total_votes: z.number().int().nonnegative(),
+})
+export const codeQuoteBlockSchema = z.object({
+  type: z.literal('code_quote'),
+  rel_path: z.string().min(1).max(1024),
+  start_line: z.number().int().positive(),
+  end_line: z.number().int().positive(),
+  language: z.string().max(64),
+  snippet: z.string().max(16_000),
+})
+export const stickerBlockSchema = z.object({
+  type: z.literal('sticker'),
+  sticker_id: idSchema,
+  name: z.string().min(1).max(100),
+  url: z.string().regex(/^\/uploads\/[a-f0-9]{32}$/),
+})
 export const blockSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('thinking'), text: z.string() }),
   toolSchema.extend({ type: z.literal('tool_call') }),
   attachmentSchema.extend({ type: z.literal('attachment') }),
   promptBlockSchema.extend({ type: z.literal('prompt') }),
   forwardBlockSchema,
+  linkPreviewBlockSchema,
+  pollBlockSchema,
+  codeQuoteBlockSchema,
+  stickerBlockSchema,
 ])
 export const inboxItemSchema = z.object({
   id: idSchema,
   user_id: idSchema,
-  kind: z.enum(['mention', 'reply', 'thread', 'approval']),
+  kind: z.enum(['mention', 'reply', 'thread', 'approval', 'task', 'reminder']),
   channel_id: idSchema,
   channel_name: z.string(),
   message_id: idSchema,
@@ -270,13 +315,69 @@ export const messageSchema = z.object({
   reply_to_id: idSchema.nullable(), reply_to: messageQuoteSchema.nullable(),
   author_id: idSchema, author: userSchema, content: z.string(), blocks: z.array(blockSchema),
   status: messageStatusSchema, error_message: z.string().nullable(),
-  board_status: boardStatusSchema.nullable(), webhook_name: z.string().nullable(),
+  board_status: boardStatusSchema.nullable(),
+  board_stage: boardStageSchema.nullable().optional().default(null),
+  board_priority: boardPrioritySchema.nullable().optional().default(null),
+  board_tags: z.array(z.string()).optional().default([]),
+  webhook_name: z.string().nullable(),
   reactions: z.array(reactionSummarySchema),
   bot_hop_count: z.number().int().nonnegative(), reply_count: z.number().int().nonnegative(),
   council_group_id: idSchema.nullable().optional().default(null),
   forked_from_message_id: idSchema.nullable().optional().default(null),
   assignee_bot_id: idSchema.nullable().optional().default(null),
+  assignee_user_id: idSchema.nullable().optional().default(null),
+  edit_count: z.number().int().nonnegative().optional().default(0),
   created_at: timestampSchema, updated_at: timestampSchema,
+})
+export const messageEditSchema = z.object({
+  id: idSchema,
+  message_id: idSchema,
+  editor_id: idSchema,
+  editor_name: z.string(),
+  previous_content: z.string(),
+  edited_at: timestampSchema,
+})
+export const stickerSchema = z.object({
+  id: idSchema,
+  name: z.string().min(1).max(100),
+  pack: z.string().min(1).max(100),
+  url: z.string().regex(/^\/uploads\/[a-f0-9]{32}$/),
+  mime: z.string().min(1).max(128),
+  created_by: idSchema,
+  created_at: timestampSchema,
+})
+export const scheduledMessageSchema = z.object({
+  id: idSchema,
+  channel_id: idSchema,
+  channel_name: z.string(),
+  thread_root_id: idSchema.nullable(),
+  author_id: idSchema,
+  content: z.string(),
+  send_at: timestampSchema,
+  status: z.enum(['pending', 'sent', 'cancelled']),
+  created_at: timestampSchema,
+})
+export const messageReminderSchema = z.object({
+  id: idSchema,
+  user_id: idSchema,
+  channel_id: idSchema,
+  channel_name: z.string(),
+  message_id: idSchema,
+  note: z.string(),
+  excerpt: z.string(),
+  remind_at: timestampSchema,
+  fired_at: timestampSchema.nullable(),
+  created_at: timestampSchema,
+})
+export const auditLogSchema = z.object({
+  id: idSchema,
+  actor_id: idSchema,
+  actor_name: z.string(),
+  action: z.string(),
+  target_type: z.string(),
+  target_id: z.string().nullable(),
+  summary: z.string(),
+  created_at: timestampSchema,
 })
 export const bridgeMetricsSchema = z.object({
   cpu_load: z.number().nonnegative(),
@@ -503,11 +604,15 @@ export const webhookSchema = z.object({
 })
 export const searchHitSchema = messageSchema.extend({
   channel_name: z.string(), channel_type: channelTypeSchema,
+  snippet: z.string().optional(),
 })
 
 export type User = z.infer<typeof userSchema>
 export type PresenceStatus = z.infer<typeof presenceStatusSchema>
 export type BoardStatus = z.infer<typeof boardStatusSchema>
+export type BoardStage = z.infer<typeof boardStageSchema>
+export type BoardPriority = z.infer<typeof boardPrioritySchema>
+export type SearchHasFilter = z.infer<typeof searchHasFilterSchema>
 export type Member = z.infer<typeof memberSchema>
 export type Workspace = z.infer<typeof workspaceSchema>
 export type Channel = z.infer<typeof channelSchema>
@@ -566,5 +671,15 @@ export type Role = z.infer<typeof roleSchema>
 export type ChannelPermissionOverwrite = z.infer<typeof channelPermissionOverwriteSchema>
 export type ForwardItem = z.infer<typeof forwardItemSchema>
 export type ForwardBlock = z.infer<typeof forwardBlockSchema>
+export type LinkPreviewBlock = z.infer<typeof linkPreviewBlockSchema>
+export type PollOptionState = z.infer<typeof pollOptionStateSchema>
+export type PollBlock = z.infer<typeof pollBlockSchema>
+export type CodeQuoteBlock = z.infer<typeof codeQuoteBlockSchema>
+export type StickerBlock = z.infer<typeof stickerBlockSchema>
 export type InboxItem = z.infer<typeof inboxItemSchema>
 export type ReadReceipt = z.infer<typeof readReceiptSchema>
+export type MessageEdit = z.infer<typeof messageEditSchema>
+export type Sticker = z.infer<typeof stickerSchema>
+export type ScheduledMessage = z.infer<typeof scheduledMessageSchema>
+export type MessageReminder = z.infer<typeof messageReminderSchema>
+export type AuditLog = z.infer<typeof auditLogSchema>

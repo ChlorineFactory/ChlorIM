@@ -1,21 +1,24 @@
 import {
-  apiErrorSchema, attachmentSchema, automationListSchema, automationRunListSchema, automationRunSchema, automationSchema,
+  apiErrorSchema, attachmentSchema, auditLogListSchema, automationListSchema, automationRunListSchema, automationRunSchema, automationSchema,
   bookmarkListSchema, bookmarkSchema, bridgeDeviceListSchema,
   bridgeFsListSchema, channelFileListSchema, channelPermissionOverwriteListSchema, channelSchema, clearedSessionsResponseSchema,
   codeFileResponseSchema, codeTreeResponseSchema, fsActionResultSchema, gitCommitResponseSchema, gitDiffResponseSchema,
   gitStatusResponseSchema, imBridgeListSchema, imBridgeSchema, inboxItemListSchema, inboxItemSchema, localAgentStatusSchema,
-  memoryListSchema, memorySchema, messagePageSchema, messageSchema, okResponseSchema, opsLogListSchema, opsOverviewSchema,
+  memoryListSchema, memorySchema, messageEditListSchema, messagePageSchema, messageReminderListSchema, messageReminderSchema,
+  messageSchema, myTaskListSchema, okResponseSchema, opsLogListSchema, opsOverviewSchema,
   pinListSchema, policyRuleListSchema, policyRuleSchema, pushSubscriptionInfoSchema, pushSubscriptionListSchema,
-  pushVapidKeySchema, reactionToggleResponseSchema, readReceiptListSchema, roleListSchema, roleSchema, searchHitListSchema,
-  sessionListSchema, sessionResponseSchema, skillListSchema, skillSchema, slashCommandResponseSchema, systemVersionSchema,
-  transcribeResponseSchema, usageSummarySchema, webhookCreatedSchema, webhookListSchema,
+  pushVapidKeySchema, reactionToggleResponseSchema, readReceiptListSchema, roleListSchema, roleSchema,
+  scheduledMessageListSchema, scheduledMessageSchema, searchHitListSchema,
+  sessionListSchema, sessionResponseSchema, skillListSchema, skillSchema, slashCommandResponseSchema, stickerListSchema, stickerSchema,
+  systemVersionSchema, transcribeResponseSchema, usageSummarySchema, webhookCreatedSchema, webhookListSchema,
 } from '@chiorim/shared'
 import type {
-  Attachment, Automation, AutomationRun, Bookmark, BridgeDevice, BridgeFsList, Channel, ChannelFile,
+  Attachment, AuditLog, Automation, AutomationRun, Bookmark, BridgeDevice, BridgeFsList, Channel, ChannelFile,
   ChannelPermission, ChannelPermissionOverwrite, CodeFileResponse, CodeTreeResponse, CreatedWebhook, GitCommitResponse,
-  GitDiffResponse, GitStatusResponse, ImBridge, ImPlatform, InboxItem, LocalAgentStatus, Memory, Message, NotifyLevel,
-  OpsLogEntry, OpsOverview, PolicyAction, PolicyRule, PushSubscriptionInfo, ReactionSummary, ReadReceipt, Role, SearchHit,
-  SendMessageRequest, SessionInfo, SessionResponse, Skill, SkillScope, SlashCommandResponse, SystemVersion, UsageSummary, Webhook,
+  GitDiffResponse, GitStatusResponse, ImBridge, ImPlatform, InboxItem, LocalAgentStatus, Memory, Message, MessageEdit,
+  MessageReminder, NotifyLevel, OpsLogEntry, OpsOverview, PolicyAction, PolicyRule, PushSubscriptionInfo, ReactionSummary,
+  ReadReceipt, Role, ScheduledMessage, SearchHasFilter, SearchHit, SendMessageRequest, SessionInfo, SessionResponse, Skill,
+  SkillScope, SlashCommandResponse, Sticker, SystemVersion, UsageSummary, Webhook,
 } from '@chiorim/shared'
 import { ZodError } from 'zod'
 import type { ZodType, ZodTypeDef } from 'zod'
@@ -145,12 +148,17 @@ export const listChannelFiles = (channelId: string): Promise<ChannelFile[]> =>
   api(`/channels/${channelId}/files`, channelFileListSchema)
 
 export const searchMessages = (params: {
-  q?: string; channel_id?: string; author_id?: string; has_attachments?: boolean; limit?: number
+  q?: string; channel_id?: string; author_id?: string; from?: string
+  after?: number; before?: number; has?: SearchHasFilter; has_attachments?: boolean; limit?: number
 }, signal?: AbortSignal): Promise<SearchHit[]> => {
   const query = new URLSearchParams()
   if (params.q) query.set('q', params.q)
   if (params.channel_id) query.set('channel_id', params.channel_id)
   if (params.author_id) query.set('author_id', params.author_id)
+  if (params.from) query.set('from', params.from)
+  if (params.after !== undefined) query.set('after', String(params.after))
+  if (params.before !== undefined) query.set('before', String(params.before))
+  if (params.has) query.set('has', params.has)
   if (params.has_attachments !== undefined) query.set('has_attachments', String(params.has_attachments))
   if (params.limit) query.set('limit', String(params.limit))
   return api(`/search?${query}`, searchHitListSchema, 'GET', undefined, signal)
@@ -352,6 +360,56 @@ export const updateChannelPrefs = (channelId: string, patch: { muted?: boolean; 
 export const forwardMessages = (payload: {
   message_ids: string[]; target_channel_id: string; mode: 'single' | 'merged'; note?: string
 }) => api('/messages/forward', messageSchema.array(), 'POST', payload)
+
+// Phase B & C (v1.0.0): Rich IM (Polls, Stickers, Edits, Voice), My Tasks, Scheduled, Reminders, Audit Logs
+export async function uploadBlob(blob: Blob, filename: string, durationMs?: number): Promise<Attachment> {
+  const form = new FormData()
+  form.append('file', blob, filename)
+  if (durationMs !== undefined) form.append('duration_ms', String(Math.round(durationMs)))
+  const resp = await fetch('/api/uploads', { method: 'POST', credentials: 'same-origin', body: form })
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => null) as { error?: { message?: string } } | null
+    throw new ApiFailure(resp.status, err?.error?.message ?? `上传失败（${resp.status}）`)
+  }
+  return attachmentSchema.parse(await resp.json())
+}
+
+export const createPoll = (channelId: string, payload: {
+  question: string; options: string[]; multi_select?: boolean; anonymous?: boolean; thread_root_id?: string | null
+}): Promise<Message> => api(`/channels/${channelId}/polls`, messageSchema, 'POST', payload)
+export const votePoll = (pollId: string, option_index: number): Promise<Message> =>
+  api(`/polls/${pollId}/vote`, messageSchema, 'POST', { option_index })
+export const closePoll = (pollId: string): Promise<Message> =>
+  api(`/polls/${pollId}/close`, messageSchema, 'POST')
+
+export const listStickers = (): Promise<Sticker[]> => api('/stickers', stickerListSchema)
+export const createSticker = (payload: { name: string; pack?: string; url: string; mime: string }): Promise<Sticker> =>
+  api('/stickers', stickerSchema, 'POST', payload)
+export const deleteSticker = (id: string) => remove(`/stickers/${id}`)
+
+export const listMessageEdits = (messageId: string): Promise<MessageEdit[]> =>
+  api(`/messages/${messageId}/edits`, messageEditListSchema)
+
+export const listMyTasks = (): Promise<(Message & { channel_name: string })[]> =>
+  api('/tasks/mine', myTaskListSchema)
+
+export const listScheduledMessages = (channelId?: string): Promise<ScheduledMessage[]> =>
+  api(`/scheduled-messages${channelId ? `?channel_id=${encodeURIComponent(channelId)}` : ''}`, scheduledMessageListSchema)
+export const createScheduledMessage = (payload: {
+  channel_id: string; thread_root_id?: string | null; content: string; attachments?: Attachment[]; send_at: number
+}): Promise<ScheduledMessage> => api('/scheduled-messages', scheduledMessageSchema, 'POST', payload)
+export const deleteScheduledMessage = (id: string) => remove(`/scheduled-messages/${id}`)
+
+export const listReminders = (): Promise<MessageReminder[]> => api('/reminders', messageReminderListSchema)
+export const createReminder = (payload: { message_id: string; remind_at: number; note?: string }): Promise<MessageReminder> =>
+  api('/reminders', messageReminderSchema, 'POST', payload)
+export const deleteReminder = (id: string) => remove(`/reminders/${id}`)
+
+export const listAuditLogs = (limit = 100, action?: string): Promise<AuditLog[]> => {
+  const q = new URLSearchParams({ limit: String(limit) })
+  if (action) q.set('action', action)
+  return api(`/admin/audit-logs?${q}`, auditLogListSchema)
+}
 
 export async function copyText(text: string) {
   if (navigator.clipboard) {

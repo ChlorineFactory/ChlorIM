@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { and, eq, inArray, or, sql } from 'drizzle-orm'
 import {
   addMembersSchema, channelCreateSchema, channelPatchSchema, channelPreferenceSchema, dmCreateSchema,
@@ -6,7 +7,7 @@ import {
   workspaceCreateSchema, workspacePatchSchema,
 } from '@chiorim/shared'
 import type { ForwardBlock, ReadReceipt, User } from '@chiorim/shared'
-import { botSessions, bots, channelMembers, channelPins, channels, messages, reactions, users, workspaces } from './db.js'
+import { botSessions, bots, channelMembers, channelPins, channels, messageEdits, messages, reactions, users, workspaces } from './db.js'
 import type { ChannelRow, MessageRow } from './db.js'
 import { body, fail, parse } from './errors.js'
 import { registerDiscovery } from './discovery.js'
@@ -14,7 +15,7 @@ import { registerCommands } from './commands.js'
 import type { App, Services } from './app.js'
 
 export function registerChat(app: App, services: Services) {
-  const { db, chat, realtime, engine, push, imBridge, permissions } = services
+  const { db, chat, realtime, engine, push, imBridge, permissions, inbox } = services
   registerDiscovery(app, services)
   registerCommands(app, services)
 
@@ -285,19 +286,60 @@ export function registerChat(app: App, services: Services) {
     const user = c.get('user')
     const row = chat.messageRow(c.req.param('id'))
     const room = chat.access(row.channel_id, user.id)
-    if (patch.board_status !== undefined || patch.assignee_bot_id !== undefined) chat.validateBoardStatus(room, row.thread_root_id)
+    const hasBoardPatch = patch.board_status !== undefined || patch.board_stage !== undefined
+      || patch.board_priority !== undefined || patch.board_tags !== undefined
+      || patch.assignee_bot_id !== undefined || patch.assignee_user_id !== undefined
+    if (hasBoardPatch) chat.validateBoardStatus(room, row.thread_root_id)
     if (patch.content !== undefined) {
       if (!user.is_admin && row.author_id !== user.id) fail(403, 'FORBIDDEN', 'Message author or administrator required')
       if (row.status === 'streaming') fail(409, 'RUN_ACTIVE', 'Abort the run before editing this message')
-      if (!patch.content.trim() && !row.blocks_json.some(block => block.type === 'attachment')) {
+      if (!patch.content.trim() && !row.blocks_json.some(block => block.type === 'attachment' || block.type === 'sticker' || block.type === 'code_quote')) {
         fail(400, 'INVALID_INPUT', 'A message or attachment is required')
       }
     }
-    const updated = db.update(messages).set({ ...patch, updated_at: Date.now() }).where(eq(messages.id, row.id)).returning().get()
+    const dbPatch: Record<string, unknown> = { updated_at: Date.now() }
+    if (patch.content !== undefined) dbPatch.content = patch.content
+    if (patch.assignee_bot_id !== undefined) dbPatch.assignee_bot_id = patch.assignee_bot_id
+    if (patch.assignee_user_id !== undefined) dbPatch.assignee_user_id = patch.assignee_user_id
+    if (patch.board_priority !== undefined) dbPatch.board_priority = patch.board_priority
+    if (patch.board_tags !== undefined) dbPatch.board_tags_json = patch.board_tags
+    if (patch.board_stage !== undefined) {
+      dbPatch.board_stage = patch.board_stage
+      dbPatch.board_status = patch.board_stage === 'done' ? 'done' : patch.board_stage ? 'open' : null
+    } else if (patch.board_status !== undefined) {
+      dbPatch.board_status = patch.board_status
+      dbPatch.board_stage = patch.board_status === 'done' ? 'done' : patch.board_status === 'open'
+        ? (row.board_stage && row.board_stage !== 'done' ? row.board_stage : 'todo')
+        : null
+    }
+
+    const updated = db.transaction(() => {
+      if (patch.content !== undefined && patch.content !== row.content) {
+        db.insert(messageEdits).values({
+          id: randomUUID(),
+          message_id: row.id,
+          editor_id: user.id,
+          previous_content: row.content,
+          edited_at: Date.now(),
+        }).run()
+      }
+      return db.update(messages).set(dbPatch).where(eq(messages.id, row.id)).returning().get()
+    })
+    if (patch.content !== undefined) chat.syncFts(updated.id, updated.content)
     const message = chat.dto(updated)
     realtime.publish({ type: 'message.updated', message }, row.channel_id)
     if (patch.assignee_bot_id && patch.assignee_bot_id !== row.assignee_bot_id) {
       engine.assignBoardTask(updated, patch.assignee_bot_id, user)
+    }
+    if (patch.assignee_user_id && patch.assignee_user_id !== row.assignee_user_id && patch.assignee_user_id !== user.id) {
+      inbox.addItem({
+        userId: patch.assignee_user_id,
+        kind: 'task',
+        channelId: room.id,
+        messageId: updated.id,
+        actorId: user.id,
+        excerpt: `📌 指派任务给你：${updated.content.trim().slice(0, 140)}`,
+      })
     }
     return c.json(message)
   })
@@ -311,6 +353,7 @@ export function registerChat(app: App, services: Services) {
       db.delete(messages).where(eq(messages.id, row.id)).run()
       if (!row.thread_root_id) db.delete(botSessions).where(eq(botSessions.scope_key, `thread:${row.id}`)).run()
     })
+    chat.deleteFts(ids)
     notifyDeleted(affected, quotes)
     return c.json({ ok: true } as const)
   })

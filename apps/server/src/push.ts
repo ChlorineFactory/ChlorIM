@@ -8,7 +8,7 @@ import { and, desc, eq, inArray } from 'drizzle-orm'
 import { pushSubscribeSchema } from '@chiorim/shared'
 import type { PushSubscriptionInfo } from '@chiorim/shared'
 import type { App, Services } from './app.js'
-import { pushSubscriptions } from './db.js'
+import { pushSubscriptions, users } from './db.js'
 import type { Database, PushSubscriptionRow } from './db.js'
 import { body, fail } from './errors.js'
 import type { OpsLog } from './ops.js'
@@ -126,9 +126,17 @@ export function createPushService(
   }
 
   function notifyUsers(userIds: Iterable<string>, payload: PushPayload) {
-    const targets = [...new Set(userIds)].filter(id => payload.urgent || !realtime.online(id))
-    if (!targets.length) return
-    const subs = db.select().from(pushSubscriptions).where(inArray(pushSubscriptions.user_id, targets)).all()
+    const now = Date.now()
+    const rawTargets = [...new Set(userIds)].filter(id => payload.urgent || !realtime.online(id))
+    if (!rawTargets.length) return
+    const allowed = payload.urgent
+      ? rawTargets
+      : db.select({ id: users.id, dnd_until: users.dnd_until }).from(users)
+          .where(inArray(users.id, rawTargets)).all()
+          .filter(u => !u.dnd_until || u.dnd_until <= now)
+          .map(u => u.id)
+    if (!allowed.length) return
+    const subs = db.select().from(pushSubscriptions).where(inArray(pushSubscriptions.user_id, allowed)).all()
     for (const sub of subs) void sendToSubscription(sub, payload)
   }
 

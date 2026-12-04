@@ -1,23 +1,26 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { ArrowUp, AtSign, Clock, Lock, Mic, MicOff, Paperclip, Quote, Sparkles, Terminal, X } from 'lucide-svelte'
+  import { ArrowUp, AtSign, BarChart3, CalendarClock, Clock, Code2, Lock, Mic, MicOff, Paperclip, Quote, Smile, Sparkles, Terminal, Trash2, X } from 'lucide-svelte'
   import { sendMessageSchema } from '@chiorim/shared'
-  import type { Attachment as FileAttachment, Member } from '@chiorim/shared'
-  import { errorText, transcribeAudio, upload } from '$lib/api'
-  import { formatSize, imageMime } from '$lib/format'
+  import type { Attachment as FileAttachment, Member, ScheduledMessage, Sticker } from '@chiorim/shared'
+  import { createScheduledMessage, deleteScheduledMessage, errorText, listScheduledMessages, transcribeAudio, upload } from '$lib/api'
+  import { formatSize, formatStamp, imageMime } from '$lib/format'
   import { SLASH_COMMANDS } from '$lib/presets'
   import type { SlashCommandItem } from '$lib/presets'
   import { scopeKey } from '$lib/stores/workspace.svelte'
   import type { Workspace } from '$lib/stores/workspace.svelte'
   import Avatar from './Avatar.svelte'
+  import EmojiPicker from './EmojiPicker.svelte'
+  import VoiceRecorder from './VoiceRecorder.svelte'
 
   let { workspace, channel, thread = null, placeholder, preview }: {
     workspace: Workspace; channel: string; thread?: string | null; placeholder: string; preview: (file: FileAttachment) => void
   } = $props()
 
   const key = $derived(scopeKey(channel, thread))
-  const empty = { text: '', attachments: [] as FileAttachment[] }
+  const empty = { text: '', attachments: [] as FileAttachment[], codeQuotes: [] as import('@chiorim/shared').CodeQuoteBlock[] }
   const draft = $derived(workspace.drafts.get(key) ?? empty)
+  const codeQuotes = $derived(draft.codeQuotes ?? [])
   const reply = $derived(workspace.replyingTo[key] ?? null)
   const typers = $derived((workspace.typing[key] ?? []).map(id => workspace.directory[id]?.display_name).filter(Boolean))
   const currentChannel = $derived(workspace.channels.find(c => c.id === channel))
@@ -38,6 +41,11 @@
   let drag = $state(false)
   let recording = $state(false)
   let transcribing = $state(false)
+  let emojiOpen = $state(false)
+  let scheduleOpen = $state(false)
+  let scheduleAt = $state('')
+  let scheduledList = $state<ScheduledMessage[]>([])
+  let scheduleBusy = $state(false)
   let speechRec: { stop(): void } | null = null
   let mediaRec: MediaRecorder | null = null
   let audioChunks: Blob[] = []
@@ -223,13 +231,14 @@
   }
 
   async function send() {
-    if (uploading || (!draft.text.trim() && !draft.attachments.length)) return
+    if (uploading || (!draft.text.trim() && !draft.attachments.length && !codeQuotes.length)) return
     error = ''
     const parsed = sendMessageSchema.safeParse({
       content: draft.text,
       thread_root_id: thread,
       reply_to_id: reply?.id ?? null,
       attachments: draft.attachments,
+      code_quotes: codeQuotes.length ? codeQuotes : undefined,
     })
     if (!parsed.success) { error = parsed.error.issues[0]?.message ?? '消息格式有误。'; return }
     try {
@@ -279,6 +288,63 @@
     await tick()
     input?.focus()
     input?.setSelectionRange(caret, caret)
+  }
+
+  async function insertEmoji(emoji: string) {
+    const position = input?.selectionStart ?? draft.text.length
+    const end = input?.selectionEnd ?? position
+    updateText(draft.text.slice(0, position) + emoji + draft.text.slice(end), position + emoji.length)
+    await tick()
+    input?.focus()
+    input?.setSelectionRange(caret, caret)
+  }
+
+  async function sendStickerItem(sticker: Sticker) {
+    try {
+      await workspace.sendSticker(channel, thread, sticker)
+    } catch (e) { error = errorText(e) }
+  }
+
+  async function sendVoiceAttachment(att: FileAttachment) {
+    await workspace.sendVoice(channel, thread, att)
+  }
+
+  async function toggleSchedule() {
+    scheduleOpen = !scheduleOpen
+    if (scheduleOpen) {
+      const def = new Date(Date.now() + 30 * 60_000)
+      def.setSeconds(0, 0)
+      const pad = (n: number) => String(n).padStart(2, '0')
+      scheduleAt = `${def.getFullYear()}-${pad(def.getMonth() + 1)}-${pad(def.getDate())}T${pad(def.getHours())}:${pad(def.getMinutes())}`
+      try { scheduledList = await listScheduledMessages(channel) } catch { scheduledList = [] }
+    }
+  }
+
+  async function submitSchedule(sendAtMs: number) {
+    if (!draft.text.trim()) { error = '请先输入定时发送的消息内容'; return }
+    scheduleBusy = true
+    error = ''
+    try {
+      const created = await createScheduledMessage({
+        channel_id: channel,
+        thread_root_id: thread,
+        content: draft.text.trim(),
+        attachments: draft.attachments.length ? draft.attachments : undefined,
+        send_at: sendAtMs,
+      })
+      scheduledList = [...scheduledList, created].sort((a, b) => a.send_at - b.send_at)
+      workspace.saveDraft(key, { text: '', attachments: [] })
+      workspace.toast(`已设定定时发送：${formatStamp(sendAtMs)}`, 'success')
+    } catch (e) {
+      error = errorText(e)
+    } finally { scheduleBusy = false }
+  }
+
+  async function cancelScheduled(id: string) {
+    try {
+      await deleteScheduledMessage(id)
+      scheduledList = scheduledList.filter(s => s.id !== id)
+    } catch (e) { error = errorText(e) }
   }
 </script>
 
@@ -341,6 +407,56 @@
         </button>
       </div>
     {/if}
+    {#if codeQuotes.length}
+      <div class="draft-code-quotes">
+        {#each codeQuotes as cq, idx (idx)}
+          <span class="draft-code-pill">
+            <Code2 size={12} />
+            <span>{cq.rel_path}#L{cq.start_line}{cq.end_line > cq.start_line ? `-L${cq.end_line}` : ''}</span>
+            <button type="button" class="icon-button" aria-label="移除代码引用" onclick={() => {
+              workspace.drafts.set(key, { ...draft, codeQuotes: codeQuotes.filter((_, i) => i !== idx) })
+            }}><X size={12} /></button>
+          </span>
+        {/each}
+      </div>
+    {/if}
+    {#if emojiOpen}
+      <div class="composer-popover">
+        <EmojiPicker {workspace} mode="insert" onSelectEmoji={(e) => void insertEmoji(e)} onSelectSticker={(s) => void sendStickerItem(s)}
+          onClose={() => { emojiOpen = false }} />
+      </div>
+    {/if}
+    {#if scheduleOpen}
+      <div class="composer-popover schedule-popover" role="dialog" aria-label="定时发送">
+        <div class="schedule-head">
+          <strong><CalendarClock size={14} /> 定时发送</strong>
+          <button type="button" class="icon-button" onclick={() => { scheduleOpen = false }}><X size={14} /></button>
+        </div>
+        <div class="schedule-presets">
+          <button type="button" class="btn-secondary btn-xs" disabled={scheduleBusy} onclick={() => void submitSchedule(Date.now() + 10 * 60_000)}>10 分钟后</button>
+          <button type="button" class="btn-secondary btn-xs" disabled={scheduleBusy} onclick={() => void submitSchedule(Date.now() + 60 * 60_000)}>1 小时后</button>
+          <button type="button" class="btn-secondary btn-xs" disabled={scheduleBusy} onclick={() => {
+            const t = new Date(); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0); void submitSchedule(t.getTime())
+          }}>明早 09:00</button>
+        </div>
+        <div class="schedule-custom">
+          <input type="datetime-local" bind:value={scheduleAt} />
+          <button type="button" class="btn-primary btn-xs" disabled={scheduleBusy || !scheduleAt}
+            onclick={() => void submitSchedule(new Date(scheduleAt).getTime())}>预约发送</button>
+        </div>
+        {#if scheduledList.length}
+          <div class="schedule-pending">
+            <small class="muted">本频道待发送（{scheduledList.length}）</small>
+            {#each scheduledList as item (item.id)}
+              <div class="schedule-item">
+                <span><strong>{formatStamp(item.send_at)}</strong> · {item.content.slice(0, 40)}</span>
+                <button type="button" class="icon-button" title="取消定时" onclick={() => void cancelScheduled(item.id)}><Trash2 size={12} /></button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
     {#if draft.attachments.length || uploading}
       <div class="draft-attachments">
         {#each draft.attachments as file, index (file.url)}
@@ -376,20 +492,29 @@
     </div>
     <div class="composer-controls">
       {#if canAttach}
-        <button type="button" class="icon-button" title="附件" aria-label="添加附件" onclick={() => picker?.click()}><Paperclip size={16} /></button>
+        <button type="button" class="icon-button" title="附件（图片 / 音视频 / 文件）" aria-label="添加附件" onclick={() => picker?.click()}><Paperclip size={16} /></button>
       {/if}
+      <button type="button" class="icon-button" class:active-icon={emojiOpen} title="表情与贴纸" aria-label="表情与贴纸"
+        onclick={() => { emojiOpen = !emojiOpen; scheduleOpen = false }}><Smile size={16} /></button>
       <button type="button" class="icon-button" title="@提及" aria-label="提及成员" onclick={() => void insertPrefix('@')}><AtSign size={16} /></button>
       <button type="button" class="icon-button" title="斜杠命令与 Skill" aria-label="斜杠命令" onclick={() => void insertPrefix('/')}><Terminal size={15} /></button>
+      <button type="button" class="icon-button" title="发起投票" aria-label="发起投票"
+        onclick={() => { workspace.pollModalOpen = true }}><BarChart3 size={15} /></button>
+      {#if canAttach}
+        <VoiceRecorder disabled={uploading > 0} onSendVoice={sendVoiceAttachment} />
+      {/if}
       <button type="button" class="icon-button voice-btn" class:recording={recording} disabled={transcribing}
-        title={recording ? '点击停止语音输入' : transcribing ? '正在转写语音…' : '语音输入'}
-        aria-label="语音输入" onclick={() => void toggleVoice()}>
+        title={recording ? '点击停止语音转文字' : transcribing ? '正在转写语音…' : '语音转文字'}
+        aria-label="语音转文字" onclick={() => void toggleVoice()}>
         {#if recording}<MicOff size={15} />{:else}<Mic size={15} />{/if}
       </button>
+      <button type="button" class="icon-button" class:active-icon={scheduleOpen} title="定时发送" aria-label="定时发送"
+        onclick={() => void toggleSchedule()}><CalendarClock size={15} /></button>
       {#if slowModeSec > 0}
         <span class="slow-mode-pill" title={`慢速模式：每 ${slowModeSec} 秒可发言 1 次`}><Clock size={11} /> {slowModeSec}s</span>
       {/if}
       <button type="submit" class="send-button" title="发送" aria-label="发送消息"
-        disabled={uploading > 0 || (!draft.text.trim() && !draft.attachments.length)}><ArrowUp size={16} strokeWidth={2.4} /></button>
+        disabled={uploading > 0 || (!draft.text.trim() && !draft.attachments.length && !codeQuotes.length)}><ArrowUp size={16} strokeWidth={2.4} /></button>
     </div>
     <input bind:this={picker} type="file" multiple hidden onchange={(event) => {
       void attach(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''

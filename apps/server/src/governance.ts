@@ -223,7 +223,7 @@ export function createGovernance(db: Database) {
 
 export type GovernanceService = ReturnType<typeof createGovernance>
 
-export function registerGovernance(app: App, { db, secret, governance }: Services) {
+export function registerGovernance(app: App, { db, secret, governance, audit }: Services) {
   // Token usage ledger
   app.get('/api/usage/summary', c => {
     const days = Number(c.req.query('days')) || 7
@@ -255,12 +255,16 @@ export function registerGovernance(app: App, { db, secret, governance }: Service
       created_by: user.id,
       created_at: Date.now(),
     }).returning().get()
+    audit.record(user.id, 'policy.create', 'policy', row.id, `新增权限策略 [${row.action}] ${row.pattern}`)
     return c.json(row as PolicyRule, 201)
   })
   app.delete('/api/policies/:id', c => {
-    adminOnly(c.get('user'))
-    const deleted = db.delete(policyRules).where(eq(policyRules.id, c.req.param('id'))).run()
+    const actor = c.get('user')
+    adminOnly(actor)
+    const id = c.req.param('id')
+    const deleted = db.delete(policyRules).where(eq(policyRules.id, id)).run()
     if (!deleted.changes) fail(404, 'POLICY_NOT_FOUND', 'Policy rule not found')
+    audit.record(actor.id, 'policy.delete', 'policy', id, `删除权限策略 ${id}`)
     return c.json({ ok: true as const })
   })
 

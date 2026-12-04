@@ -8,6 +8,8 @@ import type { Context } from 'hono'
 import type { User } from '@chiorim/shared'
 import { createAutomationService } from './automation.js'
 import type { AutomationService } from './automation.js'
+import { createAuditService, registerAudit } from './audit.js'
+import type { AuditService } from './audit.js'
 import { COOKIE, bearer, registerAuth, requestToken } from './auth.js'
 import { createChat } from './chat.js'
 import { registerChat } from './chat-routes.js'
@@ -19,6 +21,8 @@ import { createGovernance, registerGovernance } from './governance.js'
 import type { GovernanceService } from './governance.js'
 import { createImBridgeService, registerImBridges } from './im-bridge.js'
 import type { ImBridgeService } from './im-bridge.js'
+import { createRichImService, registerRichIm } from './im-rich.js'
+import type { RichImService } from './im-rich.js'
 import { createInboxService, registerInbox } from './inbox.js'
 import type { InboxService } from './inbox.js'
 import { createLocalRunner } from './local-runner.js'
@@ -32,6 +36,8 @@ import type { PermissionService } from './permissions.js'
 import { createPushService, registerPush } from './push.js'
 import type { PushService } from './push.js'
 import { createRealtime } from './realtime.js'
+import { createScheduledService, registerScheduled } from './scheduled.js'
+import type { ScheduledService } from './scheduled.js'
 import { createSecretBox, loadSecret } from './security.js'
 import { registerUploads } from './uploads.js'
 import { botTokenPattern, createIdentity } from './identity.js'
@@ -67,6 +73,9 @@ export type Services = OpenDatabase & {
   imBridge: ImBridgeService
   permissions: PermissionService
   inbox: InboxService
+  audit: AuditService
+  richIm: RichImService
+  scheduled: ScheduledService
   secret: ReturnType<typeof createSecretBox>
   dataDir: string
   secureCookies: boolean
@@ -85,18 +94,24 @@ function createServices(options: ServerOptions): Services {
   const { db, sqlite } = openDatabase(options.database ?? resolve(dataDir, 'chiorim.db'))
   const localRunner = createLocalRunner(options.localAgent)
   const opsLog = createOpsLog()
+  const audit = createAuditService(db)
   const permissions = createPermissionService(db)
   const realtime = createRealtime(db, localRunner, permissions)
   const inbox = createInboxService(db, realtime, permissions)
   const governance = createGovernance(db)
   const push = createPushService(db, dataDir, realtime, opsLog)
   const chat = createChat(db, realtime.publish, realtime.direct, permissions, inbox)
+  const richIm = createRichImService(db, row => {
+    realtime.publish({ type: 'message.updated', message: chat.dto(row) }, row.channel_id)
+  })
+  chat.setOnMessageCreated(row => richIm.unfurlMessageLinks(row))
   const engine = createEngine(db, chat, realtime, secret, dataDir, localRunner, opsLog, governance, push, permissions, inbox)
   const automation = createAutomationService({ db, chat, engine, opsLog })
   const imBridge = createImBridgeService({ db, chat, engine, secret, opsLog })
+  const scheduled = createScheduledService({ db, chat, engine, imBridge, inbox, push })
   engine.setExternalNotifier(msg => imBridge.onMessage(msg))
   return {
-    db, sqlite, realtime, chat, engine, localRunner, opsLog, automation, governance, push, imBridge, permissions, inbox,
+    db, sqlite, realtime, chat, engine, localRunner, opsLog, automation, governance, push, imBridge, permissions, inbox, audit, richIm, scheduled,
     secret, dataDir, limits: createRateLimits(options.rateLimit ?? true), secureCookies: options.secureCookies ?? false,
     bridgePublicUrl: options.bridgePublicUrl,
   }
@@ -233,6 +248,9 @@ export function createApp(options: ServerOptions = {}): ChiorApp {
   registerImBridges(app, services)
   registerPermissions(app, services)
   registerInbox(app, services)
+  registerRichIm(app, services)
+  registerScheduled(app, services)
+  registerAudit(app, services)
   services.automation.registerRoutes(app)
   registerWebhooks(app, services)
   registerUploads(app, services.dataDir, uploadLimit, publicUploads)

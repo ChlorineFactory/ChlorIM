@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Activity, Cpu, Database, Download, ExternalLink, HardDrive, RefreshCw, Server, Square } from 'lucide-svelte'
-  import type { OpsLogEntry, OpsOverview, SystemVersion } from '@chiorim/shared'
-  import { checkSystemVersion, downloadSystemBackup, errorText, getOpsLogs, getOpsOverview } from '$lib/api'
+  import { Activity, Cpu, Database, Download, ExternalLink, HardDrive, RefreshCw, Server, ShieldCheck, Square } from 'lucide-svelte'
+  import type { AuditLog, OpsLogEntry, OpsOverview, SystemVersion } from '@chiorim/shared'
+  import { checkSystemVersion, downloadSystemBackup, errorText, getOpsLogs, getOpsOverview, listAuditLogs } from '$lib/api'
   import { formatStamp } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
@@ -10,6 +10,8 @@
 
   let overview = $state<OpsOverview | null>(null)
   let logs = $state<OpsLogEntry[]>([])
+  let auditLogs = $state<AuditLog[]>([])
+  let logTab = $state<'runtime' | 'audit'>('runtime')
   let version = $state<SystemVersion | null>(null)
   let category = $state('')
   let loading = $state(false)
@@ -27,14 +29,16 @@
     loading = true
     error = ''
     try {
-      const [ov, lg, ver] = await Promise.all([
+      const [ov, lg, ver, aud] = await Promise.all([
         getOpsOverview(),
         getOpsLogs(120, category || undefined),
         checkSystemVersion(refreshVer),
+        listAuditLogs(100),
       ])
       overview = ov
       logs = lg
       version = ver
+      auditLogs = aud
     } catch (failure) {
       error = errorText(failure)
     } finally { loading = false }
@@ -165,26 +169,48 @@
 
   <section class="ops-section">
     <div class="row-between">
-      <h3>实时运行日志 ({logs.length})</h3>
-      <select bind:value={category} onchange={() => void refresh(false)} aria-label="日志分类过滤">
-        <option value="">全部分类</option>
-        <option value="bridge">Bridge / 设备</option>
-        <option value="run">Agent 运行</option>
-        <option value="automation">自动化</option>
-        <option value="webhook">Webhook</option>
-        <option value="system">系统</option>
-      </select>
+      <div class="board-tabs">
+        <button type="button" class:active={logTab === 'runtime'} onclick={() => { logTab = 'runtime' }}>
+          实时运行日志 ({logs.length})
+        </button>
+        <button type="button" class:active={logTab === 'audit'} onclick={() => { logTab = 'audit' }}>
+          <ShieldCheck size={12} /> 团队操作审计 ({auditLogs.length})
+        </button>
+      </div>
+      {#if logTab === 'runtime'}
+        <select bind:value={category} onchange={() => void refresh(false)} aria-label="日志分类过滤">
+          <option value="">全部分类</option>
+          <option value="bridge">Bridge / 设备</option>
+          <option value="run">Agent 运行</option>
+          <option value="automation">自动化</option>
+          <option value="webhook">Webhook</option>
+          <option value="system">系统</option>
+        </select>
+      {/if}
     </div>
     <div class="ops-log-box">
-      {#each logs as entry (entry.id)}
-        <div class="ops-log-line" class:warn={entry.level === 'warn'} class:err={entry.level === 'error'}>
-          <small>{formatStamp(entry.ts)}</small>
-          <span class="wb-scope-tag">{entry.category}</span>
-          <span>{entry.message}</span>
-        </div>
+      {#if logTab === 'runtime'}
+        {#each logs as entry (entry.id)}
+          <div class="ops-log-line" class:warn={entry.level === 'warn'} class:err={entry.level === 'error'}>
+            <small>{formatStamp(entry.ts)}</small>
+            <span class="wb-scope-tag">{entry.category}</span>
+            <span>{entry.message}</span>
+          </div>
+        {:else}
+          <p class="muted" style="padding: 8px;">暂无运行日志</p>
+        {/each}
       {:else}
-        <p class="muted" style="padding: 8px;">暂无运行日志</p>
-      {/each}
+        {#each auditLogs as row (row.id)}
+          <div class="ops-log-line">
+            <small>{formatStamp(row.created_at)}</small>
+            <span class="wb-scope-tag">{row.action}</span>
+            <strong>{row.actor_name}</strong>
+            <span>{row.summary}</span>
+          </div>
+        {:else}
+          <p class="muted" style="padding: 8px;">暂无团队审计记录</p>
+        {/each}
+      {/if}
     </div>
   </section>
 </div>

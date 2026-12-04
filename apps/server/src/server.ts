@@ -33,7 +33,8 @@ function cookieToken(request: IncomingMessage) {
 type ChiorServer = OpenDatabase & { app: App; server: Server; close(): Promise<void> }
 
 export function createChiorServer(options: ServerOptions = {}): ChiorServer {
-  const { app, identity, sessionById, botIdentity, allowedOrigin, sqlite, db, chat, engine, realtime, localRunner, opsLog, automation, imBridge, permissions } = createApp(options)
+  const { app, identity, sessionById, botIdentity, allowedOrigin, sqlite, db, chat, engine, realtime, localRunner, opsLog, automation, imBridge, permissions, scheduled } = createApp(options)
+  scheduled.start()
   const server = createServer(getRequestListener(app.fetch))
   server.on('listening', () => {
     const addr = server.address()
@@ -244,6 +245,7 @@ export function createChiorServer(options: ServerOptions = {}): ChiorServer {
     closing = true
     clearInterval(heartbeat)
     clearInterval(maintenance)
+    scheduled.stop()
     automation.close()
     imBridge.close()
     engine.close()

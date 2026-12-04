@@ -170,7 +170,7 @@ export function createEngine(
         if (run.request.thread_root_id) {
           const rootCard = db.select().from(messages).where(eq(messages.id, run.request.thread_root_id)).get()
           if (rootCard && rootCard.board_status === 'open' && rootCard.assignee_bot_id === run.botId) {
-            const doneCard = db.update(messages).set({ board_status: 'done', updated_at: Date.now() })
+            const doneCard = db.update(messages).set({ board_status: 'done', board_stage: 'done', updated_at: Date.now() })
               .where(eq(messages.id, rootCard.id)).returning().get()
             if (doneCard) realtime.publish({ type: 'message.updated', message: chat.dto(doneCard) }, doneCard.channel_id)
           }

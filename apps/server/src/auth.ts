@@ -17,7 +17,7 @@ export const adminOnly = (user: { is_admin: boolean }) => {
   if (!user.is_admin) fail(403, 'FORBIDDEN', 'Administrator access required')
 }
 
-export function registerAuth(app: App, { db, chat, realtime, engine, secureCookies, limits, permissions }: Services, optionalUser: (c: Context) => ReturnType<typeof publicUser> | null) {
+export function registerAuth(app: App, { db, chat, realtime, engine, secureCookies, limits, permissions, audit }: Services, optionalUser: (c: Context) => ReturnType<typeof publicUser> | null) {
   const initialized = () => Boolean(db.select({ id: users.id }).from(users).where(eq(users.kind, 'human')).get())
   const cookieOptions = { httpOnly: true, sameSite: 'Lax' as const, path: '/', secure: secureCookies }
 
@@ -178,6 +178,7 @@ export function registerAuth(app: App, { db, chat, realtime, engine, secureCooki
       realtime.closeBridge(user.id, 'Bot was disabled')
     }
     realtime.memberUpdated(user.id)
+    audit.record(actor.id, 'user.admin_patch', 'user', user.id, `修改成员 @${user.username} 状态 (${JSON.stringify(patch)})`)
     return c.json(publicUser(user))
   })
   app.post('/api/admin/users/:id/reset-password', async c => {
@@ -221,6 +222,7 @@ export function registerAuth(app: App, { db, chat, realtime, engine, secureCooki
     const row = db.insert(invites).values({
       ...input, role_ids_json: role_ids ?? [], code: randomHex(16), created_by: c.get('user').id, created_at: Date.now(),
     }).returning().get()
+    audit.record(c.get('user').id, 'invite.create', 'invite', row.code, `创建邀请码 (可用 ${row.max_uses} 次，预设角色 ${row.role_ids_json.length} 项)`)
     return c.json({ ...row, role_ids: row.role_ids_json ?? [] }, 201)
   })
   app.delete('/api/invites/:code', c => {

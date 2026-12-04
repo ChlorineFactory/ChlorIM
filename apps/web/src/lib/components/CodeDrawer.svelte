@@ -72,17 +72,20 @@
 
   function quoteToComposer() {
     if (!file) return
-    let ref = file.rel_path
-    let snippet = ''
-    if (rangeMin !== null && rangeMax !== null) {
-      ref = rangeMin === rangeMax ? `${file.rel_path}#L${rangeMin}` : `${file.rel_path}#L${rangeMin}-L${rangeMax}`
-      const rawLines = file.content.split('\n').slice(rangeMin - 1, rangeMax)
-      if (rawLines.length && rawLines.length <= 40) {
-        snippet = `\n\`\`\`${file.language === 'plaintext' ? '' : file.language}\n${rawLines.join('\n')}\n\`\`\``
-      }
-    }
-    workspace.appendDraft(channel.id, workspace.threadId, `\`${ref}\`${snippet}\n`)
-    workspace.toast(`已引用 ${ref} 到输入框`, 'success')
+    const startLine = rangeMin ?? 1
+    const endLine = rangeMax ?? Math.min(file.content.split('\n').length, startLine + 14)
+    const rawLines = file.content.split('\n').slice(startLine - 1, endLine)
+    const snippet = rawLines.join('\n').slice(0, 8000)
+    workspace.addCodeQuoteToDraft(channel.id, workspace.threadId, {
+      type: 'code_quote',
+      rel_path: file.rel_path,
+      start_line: startLine,
+      end_line: endLine,
+      language: file.language || 'plaintext',
+      snippet,
+    })
+    const ref = startLine === endLine ? `${file.rel_path}#L${startLine}` : `${file.rel_path}#L${startLine}-L${endLine}`
+    workspace.toast(`已添加代码评审引用卡 ${ref} 到输入框`, 'success')
   }
 
   $effect(() => {
@@ -92,6 +95,20 @@
       filter = ''
       untrack(() => { void loadTree('') })
     }
+  })
+
+  $effect(() => {
+    const jump = workspace.codeJumpTarget
+    if (!jump) return
+    workspace.codeJumpTarget = null
+    untrack(() => {
+      void openFile(jump.relPath).then(() => {
+        if (jump.startLine) {
+          selStart = jump.startLine
+          selEnd = jump.endLine ?? jump.startLine
+        }
+      })
+    })
   })
 </script>
 

@@ -1,23 +1,41 @@
 <script lang="ts">
   import { renderMarkdown } from '$lib/markdown'
   import { copyText } from '$lib/api'
-  let { content }: { content: string } = $props()
+  let {
+    content,
+    onMentionClick,
+  }: {
+    content: string
+    onMentionClick?: (username: string, event: MouseEvent) => void
+  } = $props()
   const html = $derived(renderMarkdown(content))
 
-  function copyCode(node: HTMLDivElement) {
+  function bindInteractions(node: HTMLDivElement) {
     const click = async (event: MouseEvent) => {
-      const target = (event.target as HTMLElement).closest<HTMLButtonElement>('.code-copy')
-      const code = target?.closest('.code-frame')?.querySelector('code')
-      if (!target || !code) return
+      const target = event.target as HTMLElement
+      const spoiler = target.closest<HTMLElement>('.spoiler')
+      if (spoiler) {
+        spoiler.classList.toggle('revealed')
+        return
+      }
+      const mention = target.closest<HTMLElement>('.mention')
+      if (mention && onMentionClick) {
+        const username = mention.textContent?.trim().replace(/^@/, '') ?? ''
+        if (username) onMentionClick(username, event)
+        return
+      }
+      const copyBtn = target.closest<HTMLButtonElement>('.code-copy')
+      const code = copyBtn?.closest('.code-frame')?.querySelector('code')
+      if (!copyBtn || !code) return
       try {
         await copyText(code.textContent ?? '')
-        target.textContent = '已复制'
-      } catch { target.textContent = '复制失败' }
-      setTimeout(() => { if (target.isConnected) target.textContent = '复制' }, 1500)
+        copyBtn.textContent = '已复制'
+      } catch { copyBtn.textContent = '复制失败' }
+      setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = '复制' }, 1500)
     }
     node.addEventListener('click', click)
     return { destroy: () => node.removeEventListener('click', click) }
   }
 </script>
 
-<div class="prose-message" use:copyCode>{@html html}</div>
+<div class="prose-message" use:bindInteractions>{@html html}</div>

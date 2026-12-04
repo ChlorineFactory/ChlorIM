@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    Archive, BellOff, Bookmark, CheckCheck, ChevronDown, ChevronRight, Copy, Folder, FolderOpen,
+    Archive, ArrowDownUp, BellOff, Bookmark, CheckCheck, ChevronDown, ChevronRight, Copy, Filter, Folder, FolderOpen,
     FolderPlus, Inbox, Plus, Search, Settings, Settings2, Star, UsersRound, X,
   } from 'lucide-svelte'
   import { profilePatchSchema, userSchema } from '@chiorim/shared'
@@ -26,16 +26,30 @@
   let collapsed = $state<Record<string, boolean>>({})
   let dmOpen = $state(true)
   let archivedOpen = $state(false)
+  let onlyUnread = $state(false)
+  let sortMode = $state<'default' | 'recent'>('default')
   let statusMenu = $state(false)
   let statusDraft = $state('')
   let savingStatus = $state(false)
 
+  function matchesFilter(room: Channel) {
+    if (!onlyUnread) return true
+    return room.id === workspace.activeId || room.unread_count > 0 || (room.mention_count ?? 0) > 0
+  }
+
+  function sortRooms(list: Channel[]) {
+    if (sortMode === 'recent') {
+      return [...list].sort((a, b) => (b.last_message_at ?? b.created_at) - (a.last_message_at ?? a.created_at))
+    }
+    return list
+  }
+
   const knownFolderIds = $derived(new Set(workspace.workspaces.map(item => item.id)))
-  const starredRooms = $derived(workspace.channels.filter(room => room.starred && !room.archived_at))
+  const starredRooms = $derived(sortRooms(workspace.channels.filter(room => room.starred && !room.archived_at && matchesFilter(room))))
   const archivedRooms = $derived(workspace.channels.filter(room => Boolean(room.archived_at) && room.type !== 'dm'))
-  const dms = $derived(workspace.channels.filter(room => room.type === 'dm')
+  const dms = $derived(workspace.channels.filter(room => room.type === 'dm' && matchesFilter(room))
     .sort((a, b) => (b.last_message_at ?? b.created_at) - (a.last_message_at ?? a.created_at)))
-  const dmPeerIds = $derived(new Set(dms.map(room => room.dm_peer?.id).filter((id): id is string => Boolean(id))))
+  const dmPeerIds = $derived(new Set(workspace.channels.filter(r => r.type === 'dm').map(room => room.dm_peer?.id).filter((id): id is string => Boolean(id))))
   const quickBots = $derived(workspace.members.filter(member => member.kind === 'bot' && !dmPeerIds.has(member.id)))
   const hasBoundFolder = $derived(workspace.workspaces.some(group => Boolean(group.work_dir)))
   const dmUnreadTotal = $derived(dms.reduce((sum, room) => sum + (room.muted ? 0 : room.unread_count), 0))
@@ -45,11 +59,12 @@
   }
 
   function roomsFor(folder: FolderGroup, index: number) {
-    return workspace.channels.filter(room => {
+    return sortRooms(workspace.channels.filter(room => {
       if (room.type === 'dm' || room.archived_at) return false
+      if (!matchesFilter(room)) return false
       if (room.workspace_id === folder.id) return true
       return index === 0 && (!room.workspace_id || !knownFolderIds.has(room.workspace_id))
-    })
+    }))
   }
 
   function canManageFolder(folder: FolderGroup) {
@@ -125,11 +140,20 @@
     <button type="button" class="nav-room inbox-nav-btn" class:active={workspace.rightMode === 'inbox'}
       onclick={() => { close(); workspace.openRightPanel('inbox') }}>
       <span class="nav-room-icon"><Inbox size={14} /></span>
-      <span class="nav-room-name">收件箱 · @提及与审批</span>
+      <span class="nav-room-name">收件箱 · @提及 / 任务 / 闹钟</span>
       {#if workspace.unreadInboxCount > 0}
         <span class="mention-badge">{workspace.unreadInboxCount > 99 ? '99+' : workspace.unreadInboxCount}</span>
       {/if}
     </button>
+    <div class="sidebar-filter-row">
+      <button type="button" class="sidebar-chip" class:active={onlyUnread} onclick={() => { onlyUnread = !onlyUnread }}>
+        <Filter size={11} /> 仅看未读
+      </button>
+      <button type="button" class="sidebar-chip" class:active={sortMode === 'recent'}
+        onclick={() => { sortMode = sortMode === 'default' ? 'recent' : 'default' }}>
+        <ArrowDownUp size={11} /> {sortMode === 'recent' ? '按活跃排序' : '默认排序'}
+      </button>
+    </div>
   </div>
 
   <nav class="channels-nav" aria-label="文件夹与频道列表">

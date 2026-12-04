@@ -1,13 +1,15 @@
 import { z } from 'zod'
 import {
-  attachmentSchema, automationRunSchema, automationSchema, avatarUrlSchema, boardStatusSchema, bookmarkSchema, botModeSchema, botSchema,
+  attachmentSchema, auditLogSchema, automationRunSchema, automationSchema, avatarUrlSchema, boardPrioritySchema, boardStageSchema,
+  boardStatusSchema, bookmarkSchema, botModeSchema, botSchema,
   bridgeDeviceSchema, bridgeFsListSchema, channelFileSchema, channelPermissionOverwriteSchema, channelPermissionSchema, channelSchema,
-  codeFileResponseSchema, codeTreeResponseSchema, displayNameSchema, driverSchema, gitCommitResponseSchema, gitDiffResponseSchema,
-  gitStatusResponseSchema, idSchema, imBridgeSchema, imPlatformSchema, inboxItemSchema, inviteSchema,
-  localAgentStatusSchema, memberSchema, memorySchema, messageSchema, notifyLevelSchema, opsLogEntrySchema, opsOverviewSchema,
-  permissionModeSchema, policyActionSchema, policyRuleSchema, presenceStatusSchema, providerSchema, providerTypeSchema,
-  pushSubscriptionInfoSchema, reactionSummarySchema, readReceiptSchema, roleSchema, searchHitSchema, sessionInfoSchema, skillSchema,
-  skillScopeSchema, systemVersionSchema, timestampSchema, triggerPolicySchema, usageSummarySchema,
+  codeFileResponseSchema, codeQuoteBlockSchema, codeTreeResponseSchema, displayNameSchema, driverSchema, gitCommitResponseSchema,
+  gitDiffResponseSchema, gitStatusResponseSchema, idSchema, imBridgeSchema, imPlatformSchema, inboxItemSchema, inviteSchema,
+  localAgentStatusSchema, memberSchema, memorySchema, messageEditSchema, messageReminderSchema, messageSchema, notifyLevelSchema,
+  opsLogEntrySchema, opsOverviewSchema, permissionModeSchema, policyActionSchema, policyRuleSchema, presenceStatusSchema,
+  providerSchema, providerTypeSchema, pushSubscriptionInfoSchema, reactionSummarySchema, readReceiptSchema, roleSchema,
+  scheduledMessageSchema, searchHasFilterSchema, searchHitSchema, sessionInfoSchema, skillSchema,
+  skillScopeSchema, stickerSchema, systemVersionSchema, timestampSchema, triggerPolicySchema, usageSummarySchema,
   usernameSchema, userSchema, webhookSchema, workDirSchema, workspaceSchema,
 } from './domain.js'
 
@@ -30,6 +32,7 @@ export const adminResetPasswordSchema = z.object({ new_password: password })
 export const profilePatchSchema = z.object({
   display_name: displayNameSchema, bio: z.string().max(2000), avatar_url: avatarUrlSchema,
   presence_status: presenceStatusSchema, status_text: z.string().max(120),
+  dnd_until: timestampSchema.nullable(),
 }).partial()
 export const inviteCreateSchema = z.object({
   max_uses: z.number().int().min(1).max(1000).default(1),
@@ -77,17 +80,31 @@ export const messageFields = {
   thread_root_id: idSchema.nullable().optional(),
   reply_to_id: idSchema.nullable().optional(),
   board_status: boardStatusSchema.nullable().optional(),
+  board_stage: boardStageSchema.nullable().optional(),
+  board_priority: boardPrioritySchema.nullable().optional(),
+  board_tags: z.array(z.string().trim().min(1).max(32)).max(10).optional(),
   assignee_bot_id: idSchema.nullable().optional(),
+  assignee_user_id: idSchema.nullable().optional(),
   attachments: z.array(attachmentSchema).max(20).optional(),
+  code_quotes: z.array(codeQuoteBlockSchema).max(5).optional(),
+  sticker_id: idSchema.optional(),
 }
-export const hasMessageContent = (value: { content: string; attachments?: unknown[] }) =>
-  Boolean(value.content.trim() || value.attachments?.length)
+export const hasMessageContent = (value: { content: string; attachments?: unknown[]; code_quotes?: unknown[]; sticker_id?: string }) =>
+  Boolean(value.content.trim() || value.attachments?.length || value.code_quotes?.length || value.sticker_id)
 export const sendMessageSchema = z.object(messageFields).refine(hasMessageContent, 'A message or attachment is required')
 export const messagePatchSchema = z.object({
   content: messageFields.content.optional(),
   board_status: boardStatusSchema.nullable().optional(),
+  board_stage: boardStageSchema.nullable().optional(),
+  board_priority: boardPrioritySchema.nullable().optional(),
+  board_tags: z.array(z.string().trim().min(1).max(32)).max(10).optional(),
   assignee_bot_id: idSchema.nullable().optional(),
-}).refine(value => value.content !== undefined || value.board_status !== undefined || value.assignee_bot_id !== undefined, 'Provide content, board_status or assignee_bot_id')
+  assignee_user_id: idSchema.nullable().optional(),
+}).refine(value =>
+  value.content !== undefined || value.board_status !== undefined || value.board_stage !== undefined
+  || value.board_priority !== undefined || value.board_tags !== undefined
+  || value.assignee_bot_id !== undefined || value.assignee_user_id !== undefined,
+  'Provide at least one field to update')
 export const pageMessagesSchema = z.object({
   before: z.string().regex(ulidPattern).optional(),
   around: z.string().regex(ulidPattern).optional(),
@@ -108,6 +125,10 @@ export const searchQuerySchema = z.object({
   q: z.string().trim().max(200).default(''),
   channel_id: idSchema.optional(),
   author_id: idSchema.optional(),
+  from: z.string().trim().max(64).optional(),
+  after: z.coerce.number().int().nonnegative().optional(),
+  before: z.coerce.number().int().nonnegative().optional(),
+  has: searchHasFilterSchema.optional(),
   has_attachments: z.union([
     z.boolean(), z.enum(['true', 'false', '1', '0']).transform(value => value === 'true' || value === '1'),
   ]).optional(),
@@ -320,6 +341,40 @@ export const forwardMessageSchema = z.object({
   mode: z.enum(['single', 'merged']).default('single'),
   note: z.string().trim().max(2000).optional(),
 })
+export const pollCreateSchema = z.object({
+  question: z.string().trim().min(1).max(500),
+  options: z.array(z.string().trim().min(1).max(200)).min(2).max(12),
+  multi_select: z.boolean().default(false),
+  anonymous: z.boolean().default(false),
+  thread_root_id: idSchema.nullable().optional(),
+})
+export const pollVoteSchema = z.object({
+  option_index: z.number().int().min(0).max(11),
+})
+export const stickerCreateSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  pack: z.string().trim().min(1).max(100).default('默认表情包'),
+  url: z.string().regex(/^\/uploads\/[a-f0-9]{32}$/),
+  mime: z.string().min(1).max(128).default('image/png'),
+})
+export const stickerListSchema = z.array(stickerSchema)
+export const messageEditListSchema = z.array(messageEditSchema)
+export const scheduledMessageCreateSchema = z.object({
+  channel_id: idSchema,
+  thread_root_id: idSchema.nullable().optional(),
+  content: z.string().trim().min(1).max(200_000),
+  attachments: z.array(attachmentSchema).max(20).optional(),
+  send_at: timestampSchema,
+})
+export const scheduledMessageListSchema = z.array(scheduledMessageSchema)
+export const messageReminderCreateSchema = z.object({
+  message_id: idSchema,
+  remind_at: timestampSchema,
+  note: z.string().trim().max(400).default(''),
+})
+export const messageReminderListSchema = z.array(messageReminderSchema)
+export const auditLogListSchema = z.array(auditLogSchema)
+export const myTaskListSchema = z.array(messageSchema.extend({ channel_name: z.string() }))
 export {
   bridgeFsListSchema, localAgentStatusSchema,
   codeTreeResponseSchema, codeFileResponseSchema,
@@ -327,6 +382,7 @@ export {
   memorySchema, automationSchema, automationRunSchema, opsOverviewSchema, systemVersionSchema,
   usageSummarySchema, policyRuleSchema, skillSchema, imBridgeSchema,
   roleSchema, channelPermissionOverwriteSchema, inboxItemSchema, readReceiptSchema,
+  messageEditSchema, stickerSchema, scheduledMessageSchema, messageReminderSchema, auditLogSchema,
 }
 
 export const apiErrorSchema = z.object({

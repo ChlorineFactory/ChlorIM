@@ -15,9 +15,12 @@
   import BoardView from './BoardView.svelte'
   import Composer from './Composer.svelte'
   import ForwardModal from './ForwardModal.svelte'
+  import ImageLightbox from './ImageLightbox.svelte'
   import MemberList from './MemberList.svelte'
+  import PollModal from './PollModal.svelte'
   import RightDrawerContent from './RightDrawerContent.svelte'
   import SearchModal from './SearchModal.svelte'
+  import UserPopover from './UserPopover.svelte'
   import Dialog from './Dialog.svelte'
   import Channels from '$lib/dialogs/Channels.svelte'
   import WorkspaceEditor from '$lib/dialogs/WorkspaceEditor.svelte'
@@ -510,4 +513,14 @@
       {/if}
     </Dialog>
   {/key}
+{/if}
+
+{#if workspace.lightbox}
+  <ImageLightbox images={workspace.lightbox.images} index={workspace.lightbox.index} onClose={() => { workspace.lightbox = null }} />
+{/if}
+
+<UserPopover {workspace} />
+
+{#if workspace.pollModalOpen && channel}
+  <PollModal {workspace} channelId={channel.id} threadRootId={workspace.threadId} close={() => { workspace.pollModalOpen = false }} />
 {/if}

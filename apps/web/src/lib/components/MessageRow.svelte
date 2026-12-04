@@ -1,18 +1,19 @@
 <script lang="ts">
   import {
-    Bookmark, Brain, Check, CheckCheck, CheckCircle2, ChevronDown, Circle, Clock, CornerUpLeft, Forward, GitFork, HelpCircle, Layers, MessageSquare,
+    Bookmark, Brain, Check, CheckCheck, CheckCircle2, ChevronDown, Circle, Clock, Code2, CornerUpLeft, ExternalLink, Forward, GitFork, HelpCircle, History, Layers, MessageSquare,
     MoreHorizontal, Pencil, Pin, PinOff, Quote, RotateCcw, Send, ShieldAlert, SmilePlus, Square, Trash2, Webhook, Wrench, X,
   } from 'lucide-svelte'
-  import type { Attachment as FileAttachment, Message, User } from '@chiorim/shared'
+  import type { Attachment as FileAttachment, Message, MessageEdit, User } from '@chiorim/shared'
   import { messagePatchSchema, messageSchema } from '@chiorim/shared'
   import Avatar from './Avatar.svelte'
   import Attachment from './Attachment.svelte'
+  import EmojiPicker from './EmojiPicker.svelte'
   import Markdown from './Markdown.svelte'
   import MessageContextMenu from './MessageContextMenu.svelte'
-  import { api, copyText, errorText, remove, respondPrompt } from '$lib/api'
+  import PollCard from './PollCard.svelte'
+  import { api, copyText, createReminder, errorText, listMessageEdits, remove, respondPrompt } from '$lib/api'
   import { extractMessageArtifacts } from '$lib/artifacts'
-  import { formatStamp, formatTime } from '$lib/format'
-  import { QUICK_EMOJIS } from '$lib/presets'
+  import { formatStamp, formatTime, imageMime } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
   let { message, group = false, workspace, threadRoot = false, isBoard = false, preview }: {
@@ -43,7 +44,14 @@
   const failedToolCount = $derived(toolCalls.filter(block => block.status === 'error').length)
   const promptBlocks = $derived(message.blocks.filter(block => block.type === 'prompt'))
   const forwardBlocks = $derived(message.blocks.filter(block => block.type === 'forward'))
-  const hasFiles = $derived(message.blocks.some(block => block.type === 'attachment'))
+  const linkPreviewBlocks = $derived(message.blocks.filter(block => block.type === 'link_preview'))
+  const pollBlocks = $derived(message.blocks.filter(block => block.type === 'poll'))
+  const codeQuoteBlocks = $derived(message.blocks.filter(block => block.type === 'code_quote'))
+  const stickerBlocks = $derived(message.blocks.filter(block => block.type === 'sticker'))
+  const allAttachments = $derived(message.blocks.filter(block => block.type === 'attachment'))
+  const imageAttachments = $derived(allAttachments.filter(file => imageMime(file.mime)))
+  const otherAttachments = $derived(allAttachments.filter(file => !imageMime(file.mime)))
+  const hasFiles = $derived(allAttachments.length > 0 || stickerBlocks.length > 0 || codeQuoteBlocks.length > 0)
   const artifacts = $derived(message.status === 'done' ? extractMessageArtifacts(message) : [])
   const readByUsers = $derived.by(() => {
     if (!isOwn || message.thread_root_id || message.status !== 'done') return []
@@ -58,6 +66,9 @@
   let emojiOpen = $state(false)
   let mobileActions = $state(false)
   let readsOpen = $state(false)
+  let editsOpen = $state(false)
+  let editsLoading = $state(false)
+  let editHistory = $state<MessageEdit[]>([])
   let ctxMenu = $state<{ x: number; y: number } | null>(null)
   let content = $state('')
   let customReplies = $state<Record<string, string>>({})
@@ -70,7 +81,40 @@
     ctxMenu = { x: event.clientX, y: event.clientY }
   }
 
-  function handleContextAction(kind: 'reply' | 'thread' | 'forward' | 'select' | 'copy' | 'bookmark' | 'pin' | 'fork' | 'edit' | 'delete') {
+  async function toggleEditHistory() {
+    editsOpen = !editsOpen
+    if (editsOpen && !editHistory.length) {
+      editsLoading = true
+      try { editHistory = await listMessageEdits(message.id) }
+      catch { editHistory = [] }
+      finally { editsLoading = false }
+    }
+  }
+
+  function handleMentionClick(username: string, event: MouseEvent) {
+    const member = Object.values(workspace.directory).find(m => m.username.toLowerCase() === username.toLowerCase())
+    if (member) workspace.openUserPopover(member.id, event)
+  }
+
+  async function scheduleReminder(kind: 'remind_20m' | 'remind_1h' | 'remind_9am') {
+    const now = Date.now()
+    let remindAt = now + 20 * 60_000
+    let label = '20 分钟后'
+    if (kind === 'remind_1h') { remindAt = now + 60 * 60_000; label = '1 小时后' }
+    else if (kind === 'remind_9am') {
+      const tomorrow = new Date()
+      tomorrow.setDate(tomorrow.getDate() + 1)
+      tomorrow.setHours(9, 0, 0, 0)
+      remindAt = tomorrow.getTime()
+      label = '明早 09:00'
+    }
+    await action(async () => {
+      await createReminder({ message_id: message.id, remind_at: remindAt })
+      workspace.toast(`已设定闹钟：将在 ${label} 提醒你查看此消息`, 'success')
+    })
+  }
+
+  function handleContextAction(kind: 'reply' | 'thread' | 'forward' | 'select' | 'copy' | 'bookmark' | 'pin' | 'fork' | 'edit' | 'delete' | 'remind_20m' | 'remind_1h' | 'remind_9am') {
     if (kind === 'reply') workspace.setReply(message.channel_id, message.thread_root_id, message)
     else if (kind === 'thread') workspace.openThread(message.id)
     else if (kind === 'forward') workspace.openForward([message.id])
@@ -81,6 +125,7 @@
     else if (kind === 'fork') void action(() => workspace.forkFromMessage(message.id))
     else if (kind === 'edit') beginEdit()
     else if (kind === 'delete') void deleteMessage()
+    else if (kind === 'remind_20m' || kind === 'remind_1h' || kind === 'remind_9am') void scheduleReminder(kind)
   }
 
   function answerPrompt(promptId: string, value: string, label?: string) {
@@ -163,7 +208,9 @@
   {/if}
   <div class="message-gutter">
     {#if !group}
-      <Avatar user={author} size={34} />
+      <button type="button" class="avatar-trigger" onclick={(e) => { if (!isWebhook) workspace.openUserPopover(author.id, e) }}>
+        <Avatar user={author} size={34} />
+      </button>
     {:else}
       <time class="group-time" datetime={new Date(message.created_at).toISOString()} title={formatStamp(message.created_at)}>{formatTime(message.created_at)}</time>
       {#if !editing}
@@ -186,7 +233,8 @@
 
     {#if !group}
       <header class="message-byline">
-        <strong style={roleColor ? `color:${roleColor}` : ''}>{displayName}</strong>
+        <button type="button" class="author-trigger" style={roleColor ? `color:${roleColor}` : ''}
+          onclick={(e) => { if (!isWebhook) workspace.openUserPopover(author.id, e) }}>{displayName}</button>
         {#if isWebhook}
           <span class="bot-tag webhook-tag"><Webhook size={10} /> WEBHOOK</span>
         {:else if author.kind === 'bot'}
@@ -196,8 +244,10 @@
           <span class="archived-tag">已停用</span>
         {/if}
         <time datetime={new Date(message.created_at).toISOString()} title={formatStamp(message.created_at)}>{formatTime(message.created_at)}</time>
-        {#if message.updated_at > message.created_at + 1000 && message.status === 'done' && !isBotMsg}
-          <span class="edited-tag">(已编辑)</span>
+        {#if (message.edit_count > 0 || (message.updated_at > message.created_at + 1000 && !isBotMsg)) && message.status === 'done'}
+          <button type="button" class="edited-tag-btn" title="查看编辑历史" onclick={() => void toggleEditHistory()}>
+            <History size={11} /> (已编辑{message.edit_count > 1 ? ` ${message.edit_count}` : ''})
+          </button>
         {/if}
         {#if pinned}<Pin size={12} class="pin-indicator" />{/if}
         {#if message.forked_from_message_id}<span class="bot-tag fork-tag"><GitFork size={10} /> 分支</span>{/if}
@@ -312,7 +362,27 @@
         </div>
       </form>
     {:else if message.content}
-      <Markdown content={message.content} />
+      <Markdown content={message.content} onMentionClick={handleMentionClick} />
+      {#if editsOpen}
+        <div class="edit-history-box">
+          <div class="edit-history-head">
+            <strong>编辑历史</strong>
+            <button type="button" class="icon-button" onclick={() => { editsOpen = false }}><X size={13} /></button>
+          </div>
+          {#if editsLoading}
+            <p class="hint-text">加载中…</p>
+          {:else if !editHistory.length}
+            <p class="hint-text">暂无历史快照记录</p>
+          {:else}
+            {#each editHistory as item (item.id)}
+              <div class="edit-history-item">
+                <small>{item.editor_name} · {formatStamp(item.edited_at)}</small>
+                <p>{item.previous_content}</p>
+              </div>
+            {/each}
+          {/if}
+        </div>
+      {/if}
       {#if artifacts.length}
         <div class="artifact-chips">
           {#each artifacts as art (art.id)}
@@ -344,9 +414,69 @@
       {/each}
     {/if}
 
-    {#if hasFiles}
+    {#if codeQuoteBlocks.length}
+      <div class="code-quote-list">
+        {#each codeQuoteBlocks as cq, idx (idx)}
+          <div class="code-quote-card">
+            <div class="code-quote-head">
+              <Code2 size={13} />
+              <span class="code-quote-path">{cq.rel_path}#L{cq.start_line}{cq.end_line > cq.start_line ? `-L${cq.end_line}` : ''}</span>
+              <button type="button" class="btn-secondary btn-xs" onclick={() => workspace.jumpToCode(cq.rel_path, cq.start_line, cq.end_line)}>
+                跳转源码
+              </button>
+            </div>
+            <pre class="code-quote-body"><code>{cq.snippet}</code></pre>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    {#if stickerBlocks.length}
+      <div class="sticker-row">
+        {#each stickerBlocks as st (st.sticker_id)}
+          <img class="msg-sticker" src={st.url} alt={st.name} title={st.name} loading="lazy" />
+        {/each}
+      </div>
+    {/if}
+
+    {#if pollBlocks.length}
+      {#each pollBlocks as poll (poll.poll_id)}
+        <PollCard {workspace} block={poll} authorId={message.author_id} canManage={canPin} />
+      {/each}
+    {/if}
+
+    {#if linkPreviewBlocks.length}
+      <div class="link-preview-list">
+        {#each linkPreviewBlocks as lp (lp.url)}
+          <a class="link-preview-card" href={lp.url} target="_blank" rel="noopener noreferrer">
+            <div class="link-preview-body">
+              <div class="link-preview-site"><ExternalLink size={11} /> {lp.site_name}</div>
+              <strong>{lp.title}</strong>
+              {#if lp.description}<p>{lp.description}</p>{/if}
+            </div>
+            {#if lp.image_url}
+              <img class="link-preview-img" src={lp.image_url} alt={lp.title} loading="lazy" />
+            {/if}
+          </a>
+        {/each}
+      </div>
+    {/if}
+
+    {#if imageAttachments.length}
+      <div class="image-grid" class:single={imageAttachments.length === 1} class:two={imageAttachments.length === 2}
+        class:four={imageAttachments.length === 4} class:multi={imageAttachments.length >= 3 && imageAttachments.length !== 4}>
+        {#each imageAttachments as img, idx (img.url)}
+          <button type="button" class="image-grid-cell" title={img.name}
+            onclick={() => workspace.openLightbox(imageAttachments, idx)}>
+            <img src={img.url} alt={img.name} loading="lazy" />
+          </button>
+        {/each}
+      </div>
+    {/if}
+
+    {#if otherAttachments.length}
       <div class="attachments">
-        {#each message.blocks.filter(block => block.type === 'attachment') as file}
+        {#each otherAttachments as file (file.url)}
           <Attachment {file} {preview} />
         {/each}
       </div>
@@ -403,10 +533,8 @@
     {/if}
 
     {#if emojiOpen}
-      <div class="emoji-popover" role="menu">
-        {#each QUICK_EMOJIS as emoji}
-          <button type="button" onclick={() => void react(emoji)}>{emoji}</button>
-        {/each}
+      <div class="reaction-picker-wrap">
+        <EmojiPicker {workspace} mode="reaction" onSelectEmoji={(e) => void react(e)} onClose={() => { emojiOpen = false }} />
       </div>
     {/if}
 

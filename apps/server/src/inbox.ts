@@ -30,8 +30,9 @@ export function createInboxService(
     messageId: string
     actorId: string
     excerpt: string
+    allowSelf?: boolean
   }) {
-    if (input.userId === input.actorId) return
+    if (!input.allowSelf && input.userId === input.actorId) return
     const row = db.insert(inboxItems).values({
       id: randomUUID(),
       user_id: input.userId,
@@ -43,7 +44,7 @@ export function createInboxService(
       read_at: null,
       created_at: Date.now(),
     }).returning().get()
-    if (input.kind === 'mention' || input.kind === 'approval') {
+    if (input.kind === 'mention' || input.kind === 'approval' || input.kind === 'task' || input.kind === 'reminder') {
       db.update(channelMembers)
         .set({ mention_count: sql`${channelMembers.mention_count} + 1` })
         .where(and(eq(channelMembers.channel_id, input.channelId), eq(channelMembers.user_id, input.userId)))
@@ -136,7 +137,7 @@ export function createInboxService(
 
 export type InboxService = ReturnType<typeof createInboxService>
 
-export function registerInbox(app: App, { db, inbox }: Services) {
+export function registerInbox(app: App, { db, inbox, chat }: Services) {
   app.get('/api/inbox', c => {
     const userId = c.get('user').id
     const unreadOnly = c.req.query('unread') === '1'
@@ -145,12 +146,36 @@ export function registerInbox(app: App, { db, inbox }: Services) {
       .where(and(
         eq(inboxItems.user_id, userId),
         unreadOnly ? isNull(inboxItems.read_at) : undefined,
-        kind && ['mention', 'reply', 'thread', 'approval'].includes(kind) ? eq(inboxItems.kind, kind as InboxItem['kind']) : undefined,
+        kind && ['mention', 'reply', 'thread', 'approval', 'task', 'reminder'].includes(kind) ? eq(inboxItems.kind, kind as InboxItem['kind']) : undefined,
       ))
       .orderBy(desc(inboxItems.created_at))
       .limit(80)
       .all()
     return c.json(rows.map(inbox.toDto))
+  })
+
+  app.get('/api/tasks/mine', c => {
+    const userId = c.get('user').id
+    const visibleBoards = chat.visible(userId).filter(ch => ch.type === 'board')
+    if (!visibleBoards.length) return c.json([])
+    const boardMap = new Map(visibleBoards.map(ch => [ch.id, ch.name]))
+    const rows = db.select().from(messages)
+      .where(and(eq(messages.assignee_user_id, userId), isNull(messages.thread_root_id)))
+      .orderBy(desc(messages.updated_at))
+      .all()
+      .filter(row => boardMap.has(row.channel_id))
+    const prioOrder = { p0: 0, p1: 1, p2: 2 } as Record<string, number>
+    const stageOrder = { doing: 0, review: 1, todo: 2, done: 3 } as Record<string, number>
+    rows.sort((a, b) => {
+      const sa = stageOrder[a.board_stage ?? (a.board_status === 'done' ? 'done' : 'todo')] ?? 2
+      const sb = stageOrder[b.board_stage ?? (b.board_status === 'done' ? 'done' : 'todo')] ?? 2
+      if (sa !== sb) return sa - sb
+      const pa = a.board_priority ? (prioOrder[a.board_priority] ?? 3) : 3
+      const pb = b.board_priority ? (prioOrder[b.board_priority] ?? 3) : 3
+      if (pa !== pb) return pa - pb
+      return b.updated_at - a.updated_at
+    })
+    return c.json(rows.map(row => ({ ...chat.dto(row), channel_name: boardMap.get(row.channel_id) ?? '' })))
   })
 
   app.post('/api/inbox/:id/read', c => {

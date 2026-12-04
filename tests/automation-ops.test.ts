@@ -161,7 +161,7 @@ test('reports Bridge telemetry metrics, ring-buffer logs, and exports online SQL
   // Admin Ops Overview should reflect live device + metrics
   await vi.waitFor(async () => {
     const overview = await h.api<OpsOverview>('GET', '/api/admin/ops/overview', admin.token)
-    expect(overview.version).toBe('0.9.0')
+    expect(overview.version).toBe('1.0.0')
     const dev = overview.devices.find(d => d.bot_id === bridgeBot.user_id)
     expect(dev?.online).toBe(true)
     expect(dev?.hostname).toBe('mac-mini-01')

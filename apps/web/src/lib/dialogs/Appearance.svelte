@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Bell, BellRing, Moon, Smartphone, Sun, Trash2, Volume2 } from 'lucide-svelte'
+  import { Bell, BellOff, BellRing, Moon, Smartphone, Sun, Trash2, Volume2 } from 'lucide-svelte'
+  import { profilePatchSchema, userSchema } from '@chiorim/shared'
   import type { PushSubscriptionInfo } from '@chiorim/shared'
-  import { deletePushSubscription, errorText, getPushVapidKey, listPushSubscriptions, subscribePush } from '$lib/api'
+  import { api, deletePushSubscription, errorText, getPushVapidKey, listPushSubscriptions, subscribePush } from '$lib/api'
   import { formatStamp } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
@@ -13,6 +14,20 @@
   let pushSubs = $state<PushSubscriptionInfo[]>([])
   let pushBusy = $state(false)
   let pushError = $state('')
+  let dndBusy = $state(false)
+
+  const dndActive = $derived(Boolean(workspace.user?.dnd_until && workspace.user.dnd_until > Date.now()))
+
+  async function setDnd(until: number | null) {
+    dndBusy = true
+    try {
+      const updated = await api('/users/me', userSchema, 'PATCH', profilePatchSchema.parse({ dnd_until: until }))
+      workspace.user = updated
+      if (workspace.directory[updated.id]) workspace.directory[updated.id] = { ...workspace.directory[updated.id], ...updated }
+      workspace.toast(until ? `已开启全局免打扰至 ${formatStamp(until)}` : '已关闭全局免打扰', 'success')
+    } catch (e) { workspace.report(e) }
+    finally { dndBusy = false }
+  }
 
   function urlBase64ToUint8Array(base64String: string) {
     const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
@@ -116,6 +131,34 @@
         onclick={() => workspace.setChatLayout('bubble')}>
         <strong>左右气泡（IM 风格）</strong>
       </button>
+    </div>
+  </section>
+
+  <section class="settings-card">
+    <div class="settings-card-head row-between">
+      <div>
+        <h3>全局免打扰（DND）</h3>
+        <p class="muted">
+          {#if dndActive && workspace.user?.dnd_until}
+            当前免打扰中，至 <strong>{formatStamp(workspace.user.dnd_until)}</strong> 自动恢复（紧急审批卡片除外）。
+          {:else}
+            开启后将暂停提示音、桌面通知与非紧急 Web Push 推送。
+          {/if}
+        </p>
+      </div>
+      {#if dndActive}
+        <button type="button" class="button quiet compact" disabled={dndBusy} onclick={() => void setDnd(null)}>
+          <BellOff size={13} /> 立即恢复
+        </button>
+      {/if}
+    </div>
+    <div class="dnd-presets">
+      <button type="button" class="button quiet compact" disabled={dndBusy} onclick={() => void setDnd(Date.now() + 30 * 60_000)}>30 分钟</button>
+      <button type="button" class="button quiet compact" disabled={dndBusy} onclick={() => void setDnd(Date.now() + 60 * 60_000)}>1 小时</button>
+      <button type="button" class="button quiet compact" disabled={dndBusy} onclick={() => void setDnd(Date.now() + 4 * 3600_000)}>4 小时</button>
+      <button type="button" class="button quiet compact" disabled={dndBusy} onclick={() => {
+        const t = new Date(); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0); void setDnd(t.getTime())
+      }}>直到明早 09:00</button>
     </div>
   </section>
 

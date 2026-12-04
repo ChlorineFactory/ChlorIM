@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm'
 import { monotonicFactory } from 'ulid'
 import type { Channel, ClientDown, Message, ReactionSummary, SendMessageRequest, User, Workspace } from '@chiorim/shared'
-import { bots, channelMembers, channelPins, channels, messages, queuedRuns, reactions, users, workspaces } from './db.js'
+import { bots, channelMembers, channelPins, channels, messageEdits, messages, queuedRuns, reactions, stickers, users, workspaces } from './db.js'
 import type { ChannelRow, Database, MessageRow, UserRow, WorkspaceRow } from './db.js'
 import { fail } from './errors.js'
 import type { InboxService } from './inbox.js'
@@ -30,6 +30,21 @@ export function createChat(
   permissions?: PermissionService,
   inbox?: InboxService,
 ) {
+  let onMessageCreatedHook: ((row: MessageRow) => void) | undefined
+  function setOnMessageCreated(fn: (row: MessageRow) => void) { onMessageCreatedHook = fn }
+
+  function syncFts(id: string, content: string) {
+    try {
+      db.run(sql`DELETE FROM messages_fts WHERE message_id = ${id}`)
+      if (content.trim()) db.run(sql`INSERT INTO messages_fts(message_id, content) VALUES (${id}, ${content})`)
+    } catch { /* FTS table optional in older snapshots */ }
+  }
+
+  function deleteFts(ids: string[]) {
+    for (const id of ids) {
+      try { db.run(sql`DELETE FROM messages_fts WHERE message_id = ${id}`) } catch { /* ignore */ }
+    }
+  }
   function memberIds(id: string) {
     return db.select({ id: channelMembers.user_id }).from(channelMembers).where(eq(channelMembers.channel_id, id)).all().map(row => row.id)
   }
@@ -232,19 +247,32 @@ export function createChat(
 
   function dto(row: MessageRow): Message {
     const author = db.select().from(users).where(eq(users.id, row.author_id)).get()!
-    const { blocks_json: blocks, ...message } = row
+    const { blocks_json: blocks, board_tags_json: board_tags, ...message } = row
     const status = row.status === 'streaming'
       && db.select({ id: queuedRuns.message_id }).from(queuedRuns).where(eq(queuedRuns.message_id, row.id)).get()
       ? 'queued' as const
       : row.status
     const reply_count = row.thread_root_id ? 0 : db.select({ count: sql<number>`count(*)` }).from(messages)
       .where(eq(messages.thread_root_id, row.id)).get()!.count
+    const edit_count = db.select({ count: sql<number>`count(*)` }).from(messageEdits)
+      .where(eq(messageEdits.message_id, row.id)).get()!.count
     const quote = row.reply_to_id ? db.select({
       id: messages.id, author_id: messages.author_id, author_name: users.display_name, author_username: users.username,
       content: messages.content, status: messages.status,
     }).from(messages).innerJoin(users, eq(users.id, messages.author_id))
       .where(and(eq(messages.id, row.reply_to_id), eq(messages.channel_id, row.channel_id))).get() : undefined
-    return { ...message, status, author: publicUser(author), blocks, reply_count, reply_to: quote ?? null, reactions: reactionSummary(row.id) }
+    return {
+      ...message,
+      board_tags: board_tags ?? [],
+      board_stage: row.board_stage ?? (row.board_status === 'done' ? 'done' : row.board_status === 'open' ? 'todo' : null),
+      edit_count,
+      status,
+      author: publicUser(author),
+      blocks,
+      reply_count,
+      reply_to: quote ?? null,
+      reactions: reactionSummary(row.id),
+    }
   }
 
   function root(channelId: string, rootId?: string | null) {
@@ -302,7 +330,9 @@ export function createChat(
 
   function insert(data: Omit<typeof messages.$inferInsert, 'id' | 'created_at' | 'updated_at'>) {
     const now = Date.now()
-    return db.insert(messages).values({ ...data, id: nextMessageId(now), created_at: now, updated_at: now }).returning().get()
+    const row = db.insert(messages).values({ ...data, id: nextMessageId(now), created_at: now, updated_at: now }).returning().get()
+    if (row.content.trim()) syncFts(row.id, row.content)
+    return row
   }
 
   function created(row: MessageRow, clientNonce?: string) {
@@ -310,6 +340,7 @@ export function createChat(
     publish({ type: 'message.created', message, client_nonce: clientNonce }, row.channel_id, row.author_id)
     if (row.thread_root_id) publish({ type: 'message.updated', message: dto(messageRow(row.thread_root_id)) }, row.channel_id)
     notifyChannel(row.channel_id)
+    onMessageCreatedHook?.(row)
     return message
   }
 
@@ -336,16 +367,52 @@ export function createChat(
     if (!membership(channelId, user.id)) addMembers(channelId, [user.id])
     root(channelId, input.thread_root_id)
     const quote = input.reply_to_id ? messageInChannel(channelId, input.reply_to_id) : undefined
-    if (input.board_status != null || input.assignee_bot_id != null) validateBoardStatus(channel, input.thread_root_id)
+    const hasBoardFields = input.board_status != null || input.board_stage != null || input.board_priority != null
+      || (input.board_tags && input.board_tags.length > 0) || input.assignee_bot_id != null || input.assignee_user_id != null
+    if (hasBoardFields) validateBoardStatus(channel, input.thread_root_id)
+
+    const isBoardCard = channel.type === 'board' && !input.thread_root_id
+    const resolvedStage = isBoardCard
+      ? (input.board_stage ?? (input.board_status === 'done' ? 'done' : 'todo'))
+      : null
+    const resolvedStatus = isBoardCard
+      ? (resolvedStage === 'done' ? 'done' : 'open')
+      : null
+
+    const blocks: MessageRow['blocks_json'] = [
+      ...(input.attachments?.map(attachment => ({ ...attachment, type: 'attachment' as const })) ?? []),
+      ...(input.code_quotes ?? []),
+    ]
+    if (input.sticker_id) {
+      const st = db.select().from(stickers).where(eq(stickers.id, input.sticker_id)).get()
+      if (!st) fail(404, 'STICKER_NOT_FOUND', 'Sticker not found')
+      blocks.push({ type: 'sticker', sticker_id: st.id, name: st.name, url: st.url })
+    }
+
     const row = insert({
       channel_id: channelId, thread_root_id: input.thread_root_id ?? null, author_id: user.id,
-      content: input.content, reply_to_id: input.reply_to_id ?? null, bot_hop_count: user.kind === 'bot' ? Math.max(botHops, Math.min(MAX_BOT_HOPS, (quote?.bot_hop_count ?? 0) + 1)) : 0,
-      board_status: channel.type === 'board' && !input.thread_root_id ? input.board_status ?? 'open' : null,
-      assignee_bot_id: channel.type === 'board' && !input.thread_root_id ? (input.assignee_bot_id ?? null) : null,
-      blocks_json: input.attachments?.map(attachment => ({ ...attachment, type: 'attachment' })),
+      content: input.content, reply_to_id: input.reply_to_id ?? null,
+      bot_hop_count: user.kind === 'bot' ? Math.max(botHops, Math.min(MAX_BOT_HOPS, (quote?.bot_hop_count ?? 0) + 1)) : 0,
+      board_status: resolvedStatus,
+      board_stage: resolvedStage,
+      board_priority: isBoardCard ? (input.board_priority ?? null) : null,
+      board_tags_json: isBoardCard ? (input.board_tags ?? []) : [],
+      assignee_bot_id: isBoardCard ? (input.assignee_bot_id ?? null) : null,
+      assignee_user_id: isBoardCard ? (input.assignee_user_id ?? null) : null,
+      blocks_json: blocks,
     })
     const message = created(row, clientNonce)
     inbox?.recordForMessage(channel, row, user)
+    if (row.assignee_user_id && row.assignee_user_id !== user.id) {
+      inbox?.addItem({
+        userId: row.assignee_user_id,
+        kind: 'task',
+        channelId: channel.id,
+        messageId: row.id,
+        actorId: user.id,
+        excerpt: `📌 指派任务给你：${row.content.trim().slice(0, 140)}`,
+      })
+    }
     return { row, message }
   }
 
@@ -396,5 +463,6 @@ export function createChat(
     membership, access, manageChannel, visible, memberIds, channelRow, channelDto, notifyChannel, addMembers, createChannel, dm, groupDm,
     messageRow, messageInChannel, dto, reactionSummary, root, listMessages, around, pinRows, refreshPins, addPin,
     insert, created, send, validateBoardStatus, read, readAll, notifyViewer, memberBots,
+    setOnMessageCreated, syncFts, deleteFts,
   }
 }
