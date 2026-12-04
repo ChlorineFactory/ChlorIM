@@ -1,6 +1,6 @@
 import { replaceState } from '$app/navigation'
 import { page } from '$app/state'
-import { SvelteMap } from 'svelte/reactivity'
+import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { SETTINGS, settingsTabFromHash } from '$lib/settings-registry'
 import type { SettingsTab } from '$lib/settings-registry'
 import {
@@ -16,7 +16,7 @@ import type {
 import {
   addPin, api, ApiFailure, createGroupDm, errorText, forkMessage, getSession, listBookmarks, listChannelFiles,
   listChannelReads, listInbox, listPins, listRoles, listSkills, markAllInboxRead, markInboxRead,
-  messages, regenerateMessage, removeBookmark, removePin, runSlashCommand, saveBookmark,
+  messages, regenerateMessage, removeBookmark, removeMessage, removePin, runSlashCommand, saveBookmark,
   sendMessage, toggleReaction, updateChannelPrefs,
 } from '$lib/api'
 
@@ -43,7 +43,20 @@ export type PendingMessage = {
   error?: string
 }
 
-export type Toast = { id: number; kind: 'info' | 'success' | 'error'; text: string }
+export type Toast = {
+  id: number
+  kind: 'info' | 'success' | 'error'
+  text: string
+  action?: { label: string; run: () => void }
+}
+
+type DeferredDelete = {
+  message: Message
+  recallableText: string | null
+  timer: ReturnType<typeof setTimeout>
+  toastId: number
+  request?: Promise<void>
+}
 
 export type ConfirmRequest = {
   title: string
@@ -82,6 +95,7 @@ export class Workspace {
   feeds = $state<Record<string, Feed>>({})
   details = $state<Record<string, Message | null>>({})
   pending = $state<PendingMessage[]>([])
+  pendingDeleteIds = new SvelteSet<string>()
   typing = $state<Record<string, string[]>>({})
   drafts = new SvelteMap<string, { text: string; attachments: Attachment[]; codeQuotes?: CodeQuoteBlock[] }>()
   replyingTo = $state<Record<string, Message | null>>({})
@@ -157,6 +171,7 @@ export class Workspace {
   private typingAt = new Map<string, number>()
   private typingTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private pendingTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private deferredDeletes = new Map<string, DeferredDelete>()
   private syncMarks = new Map<string, Map<string, Message | null>>()
   private syncAgain = new Set<string>()
   private detailLoading = new Set<string>()
@@ -192,14 +207,82 @@ export class Workspace {
     this.soundNotify = sound
   }
 
-  toast(text: string, kind: Toast['kind'] = 'info') {
+  toast(text: string, kind: Toast['kind'] = 'info', action?: Toast['action'], duration = 4200) {
     const id = ++this.toastSeq
-    this.toasts = [...this.toasts.slice(-3), { id, kind, text }]
-    setTimeout(() => { this.toasts = this.toasts.filter(item => item.id !== id) }, 4200)
+    const retained = this.toasts.filter(item => !item.action).slice(-3)
+    this.toasts = [...this.toasts.filter(item => item.action || retained.includes(item)), { id, kind, text, action }]
+    setTimeout(() => { this.dismissToast(id) }, duration)
+    return id
   }
 
   dismissToast(id: number) {
     this.toasts = this.toasts.filter(item => item.id !== id)
+  }
+
+  deferDelete(message: Message, recallableText: string | null) {
+    if (this.deferredDeletes.has(message.id)) return
+    this.pendingDeleteIds.add(message.id)
+    const toastId = this.toast('已删除', 'info', {
+      label: '撤销',
+      run: () => {
+        const deletion = this.deferredDeletes.get(message.id)
+        if (!deletion || deletion.request) return
+        clearTimeout(deletion.timer)
+        this.dismissToast(deletion.toastId)
+        this.deferredDeletes.delete(message.id)
+        this.pendingDeleteIds.delete(message.id)
+      },
+    }, 5000)
+    const timer = setTimeout(() => { void this.commitDeferredDelete(message.id) }, 5000)
+    this.deferredDeletes.set(message.id, { message, recallableText, timer, toastId })
+  }
+
+  private commitDeferredDelete(id: string) {
+    const deletion = this.deferredDeletes.get(id)
+    if (!deletion) return
+    if (deletion.request) return deletion.request
+    clearTimeout(deletion.timer)
+    this.dismissToast(deletion.toastId)
+    if (this.findMessage(id)?.reply_count) {
+      this.deferredDeletes.delete(id)
+      this.pendingDeleteIds.delete(id)
+      this.toast('这条消息已有回复，已取消删除', 'info')
+      return
+    }
+    deletion.request = this.deleteMessage(deletion.message, deletion.recallableText, true)
+      .catch(error => this.report(error))
+      .finally(() => {
+        if (this.deferredDeletes.get(id) !== deletion) return
+        this.deferredDeletes.delete(id)
+        this.pendingDeleteIds.delete(id)
+      })
+    return deletion.request
+  }
+
+  async flushDeferredDeletes() {
+    await Promise.all(Array.from(this.deferredDeletes.keys(), id => this.commitDeferredDelete(id)))
+  }
+
+  async deleteMessage(message: Message, recallableText: string | null, keepalive = false) {
+    const signal = this.lifetime.signal
+    try {
+      await removeMessage(message.id, keepalive)
+    } catch (error) {
+      if (!(error instanceof ApiFailure && error.status === 404)) throw error
+    }
+    if (signal.aborted) return
+    this.removeMessageFromView(message.channel_id, message.id)
+    if (recallableText) {
+      this.recalledDraft = {
+        channelId: message.channel_id,
+        threadId: message.thread_root_id,
+        text: recallableText,
+        at: Date.now(),
+      }
+    }
+    if (message.thread_root_id && this.connection !== 'connected') {
+      await this.loadDetail(message.thread_root_id, true)
+    }
   }
 
   confirm(options: Omit<ConfirmRequest, 'resolve'>): Promise<boolean> {
@@ -333,13 +416,15 @@ export class Workspace {
         const params = new URLSearchParams(window.location.search)
         const ch = params.get('channel')
         const msg = params.get('message')
+        const thread = params.get('thread')
         const targetCh = ch ? this.channels.find(c => c.id === ch) : undefined
         if (targetCh) {
-          if (msg) void this.jumpToMessage(targetCh.id, msg)
-          else this.setChannel(targetCh)
+          if (msg) void this.jumpToMessage(targetCh.id, msg, thread)
+          else this.select(targetCh.id)
           const url = new URL(window.location.href)
           url.searchParams.delete('channel')
           url.searchParams.delete('message')
+          url.searchParams.delete('thread')
           replaceState(url, page.state)
         }
       }
@@ -489,6 +574,7 @@ export class Workspace {
   }
 
   async logout() {
+    await this.flushDeferredDeletes()
     await api('/auth/logout', okResponseSchema, 'POST', undefined, this.lifetime.signal)
     this.reset()
     this.phase = 'auth'
@@ -505,6 +591,8 @@ export class Workspace {
     this.feeds = {}
     this.details = {}
     this.pending = []
+    this.deferredDeletes.clear()
+    this.pendingDeleteIds.clear()
     this.typing = {}
     this.replyingTo = {}
     this.unreadStartId = {}
@@ -536,6 +624,7 @@ export class Workspace {
   }
 
   dispose() {
+    void this.flushDeferredDeletes()
     this.lifetime.abort()
     const ws = this.socket
     this.socket = undefined
@@ -756,16 +845,7 @@ export class Workspace {
         return
       }
       case 'message.deleted': {
-        for (const [key, feed] of Object.entries(this.feeds)) {
-          if (key.split('/')[0] !== event.channel_id) continue
-          this.syncMarks.get(key)?.set(event.message_id, null)
-          feed.rows = feed.rows.filter(row => row.id !== event.message_id)
-        }
-        this.detailsChanged.set(event.message_id, (this.detailsChanged.get(event.message_id) ?? 0) + 1)
-        this.details[event.message_id] = null
-        this.pins = this.pins.filter(item => item.id !== event.message_id)
-        this.bookmarks = this.bookmarks.filter(item => item.message.id !== event.message_id)
-        if (this.threadId === event.message_id) this.closeThread()
+        this.removeMessageFromView(event.channel_id, event.message_id)
         return
       }
       case 'message.delta': {
@@ -932,6 +1012,7 @@ export class Workspace {
 
   private activateChannel(id: string) {
     if (id === this.activeId) return
+    void this.flushDeferredDeletes()
     this.activeId = id
     this.threadId = null
     this.codeJumpTarget = null
@@ -1378,6 +1459,20 @@ export class Workspace {
     }
     if (Object.hasOwn(this.details, message.id) || this.threadId === message.id ||
         this.active?.pinned_message_id === message.id) this.details[message.id] = message
+  }
+
+  private removeMessageFromView(channelId: string, messageId: string) {
+    for (const [key, feed] of Object.entries(this.feeds)) {
+      if (key.split('/')[0] !== channelId) continue
+      this.syncMarks.get(key)?.set(messageId, null)
+      if (feed.rows.some(row => row.id === messageId)) feed.rows = feed.rows.filter(row => row.id !== messageId)
+    }
+    this.detailsChanged.set(messageId, (this.detailsChanged.get(messageId) ?? 0) + 1)
+    this.details[messageId] = null
+    this.pins = this.pins.filter(item => item.id !== messageId)
+    this.bookmarks = this.bookmarks.filter(item => item.message.id !== messageId)
+    this.selectedIds = this.selectedIds.filter(id => id !== messageId)
+    if (this.threadId === messageId) this.closeThread()
   }
 
   async submit(channel: string, raw: SendMessageRequest) {

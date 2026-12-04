@@ -486,7 +486,6 @@ code, pre { font-family: var(--mono); }
 }
 .message-row:hover > .message-actions, .message-row:focus-within > .message-actions { opacity: 1; pointer-events: auto; }
 .message-actions .icon-button { width: 25px; height: 24px; }
-.quick-emoji { font-size: 12.5px; }
 
 .reaction-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
 .reaction-pill {
@@ -651,6 +650,15 @@ dialog {
 }
 dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
 dialog.wide { width: min(620px, calc(100vw - 28px)); }
+dialog.bottom {
+  inset: auto 0 0;
+  width: min(100%, 500px);
+  max-width: 100vw;
+  max-height: 80dvh;
+  margin: 0 auto;
+  border-radius: 14px 14px 0 0;
+  padding-bottom: env(safe-area-inset-bottom);
+}
 dialog::backdrop { background: rgba(4, 10, 8, 0.72); }
 .dialog-header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 10px; height: 48px; padding: 0 12px 0 16px; background: var(--sidebar); border-bottom: 1px solid var(--stroke); }
 .dialog-header h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; font-size: 14.5px; }
@@ -901,7 +909,7 @@ dialog.search-dialog { width: min(600px, calc(100vw - 24px)); max-height: min(74
 .toast.success svg:first-child { color: var(--green-text); }
 .toast.error { border-color: rgba(220, 38, 38, 0.45); color: var(--red-text); }
 
-.mobile-only, .mobile-panel-icon, .drawer-shade, .mobile-action-toggle { display: none; }
+.mobile-only, .mobile-panel-icon, .drawer-shade, .mobile-message-more { display: none; }
 
 /* Workbench Drawers (Code, Git Diff, Terminal) */
 .discord-shell.has-workbench { grid-template-columns: 268px minmax(0, 1fr) 480px; }
@@ -1253,19 +1261,6 @@ button.read-receipt { cursor: pointer; }
 .msg-select-box { display: flex; align-items: flex-start; padding-top: 6px; }
 .message-row.is-selected { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 
-.ctx-menu {
-  position: fixed; z-index: 60; width: 186px; padding: 5px; border-radius: 9px;
-  border: 1px solid var(--stroke-strong); background: var(--card); box-shadow: var(--shadow);
-  display: flex; flex-direction: column; gap: 2px;
-}
-.ctx-menu button {
-  display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 6px;
-  border: none; background: transparent; color: var(--ink); font-size: 13px; text-align: left; cursor: pointer;
-}
-.ctx-menu button:hover { background: var(--hover); }
-.ctx-menu .danger-item { color: var(--danger); }
-.ctx-menu hr { border: none; border-top: 1px solid var(--stroke); margin: 3px 0; }
-
 /* Optional Bubble IM Layout (WeChat / Telegram style) */
 .feed-shell.bubble-mode .message-row { padding-block: 6px; }
 .feed-shell.bubble-mode .message-row .message-body {
@@ -1340,17 +1335,9 @@ button.read-receipt { cursor: pointer; }
   .composer-wrap { padding-inline: 9px; }
 }
 @media (hover: none), (max-width: 680px) {
-  .mobile-action-toggle { display: inline-grid; margin-left: auto; width: 24px; height: 22px; color: var(--dim); }
-  .grouped-toggle { margin: 1px auto 0; }
-  .message-row.grouped .group-time { display: none; }
-  .message-actions {
-    display: none; position: static; grid-column: 2; flex-wrap: wrap; justify-self: start;
-    margin-top: 6px; opacity: 1; pointer-events: auto;
-    padding: 3px; border-radius: 7px; border: 1px solid var(--stroke-strong); background: var(--card); box-shadow: none;
-  }
-  .message-row:hover > .message-actions, .message-row:focus-within > .message-actions { opacity: 1; pointer-events: auto; }
-  .message-actions.mobile-open { display: flex; }
-  .message-actions .icon-button { width: 30px; height: 28px; }
+  .mobile-message-more { display: inline-grid; position: absolute; top: 2px; inset-inline-end: 8px; }
+  .message-row:has(.mobile-message-more) { padding-inline-end: 38px; }
+  .message-row.grouped .group-time, .message-actions { display: none; }
 }
 /* Phase B & C (v1.0.0): Kanban, Rich Media, Spoiler, Polls, Stickers, Popover, Schedule, Lightbox & FTS5 */
 .spoiler {
@@ -1674,7 +1661,6 @@ button.read-receipt { cursor: pointer; }
   cursor: pointer;
 }
 .sidebar-chip.active { background: var(--hover); color: var(--text-1); border-color: var(--accent); }
-.ctx-submenu { padding-left: 16px; display: flex; flex-direction: column; gap: 2px; }
 .reminder-card { display: flex; align-items: center; gap: 6px; }
 .reminder-jump { flex: 1; text-align: left; background: none; border: 0; color: inherit; cursor: pointer; padding: 0; }
 .search-mark { background: rgba(250, 204, 21, 0.35); color: inherit; border-radius: 2px; padding: 0 2px; }

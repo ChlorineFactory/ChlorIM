@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import {
-    Bookmark, Brain, Check, CheckCheck, CheckCircle2, ChevronDown, Circle, Clock, Code2, CornerUpLeft, ExternalLink, Forward, GitFork, HelpCircle, History, Layers, MessageSquare,
+    BellRing, Bookmark, Brain, Check, CheckCheck, CheckCircle2, CheckSquare, ChevronDown, Circle, Clock, Code2, Copy, CornerUpLeft, ExternalLink, Forward, GitFork, HelpCircle, History, Layers, Link2, MessageSquare,
     MoreHorizontal, Pencil, Pin, PinOff, Quote, RotateCcw, Send, ShieldAlert, SmilePlus, Square, Trash2, Webhook, Wrench, X,
   } from 'lucide-svelte'
   import type { Attachment as FileAttachment, Message, MessageEdit, User } from '@chiorim/shared'
@@ -9,9 +10,13 @@
   import Attachment from './Attachment.svelte'
   import EmojiPicker from './EmojiPicker.svelte'
   import Markdown from './Markdown.svelte'
+  import Dialog from './Dialog.svelte'
+  import Menu from './Menu.svelte'
+  import type { MenuItem } from './Menu.svelte'
+  import MessageActionSheet from './MessageActionSheet.svelte'
   import MessageContextMenu from './MessageContextMenu.svelte'
   import PollCard from './PollCard.svelte'
-  import { api, copyText, createReminder, errorText, listMessageEdits, remove, respondPrompt } from '$lib/api'
+  import { api, copyText, createReminder, errorText, listMessageEdits, respondPrompt } from '$lib/api'
   import { extractMessageArtifacts } from '$lib/artifacts'
   import { formatStamp, formatTime, imageMime } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
@@ -64,7 +69,9 @@
 
   let editing = $state(false)
   let emojiOpen = $state(false)
-  let mobileActions = $state(false)
+  let sheetOpen = $state(false)
+  let reminderOpen = $state(false)
+  let longPress: { pointerId: number; x: number; y: number; timer: ReturnType<typeof setTimeout> } | undefined
   let readsOpen = $state(false)
   let editsOpen = $state(false)
   let editsLoading = $state(false)
@@ -75,10 +82,60 @@
   let busy = $state(false)
   let error = $state('')
 
+  const canThread = $derived(!message.thread_root_id && !threadRoot)
+  const canRegenerate = $derived(isBotMsg && message.status !== 'streaming' && !author.disabled)
+  const actions = $derived(buildMessageActions(message))
+
+  function cancelLongPress() {
+    if (longPress) clearTimeout(longPress.timer)
+    longPress = undefined
+  }
+
+  function startLongPress(event: PointerEvent) {
+    if (editing || !event.isPrimary || event.button !== 0) return
+    if (event.pointerType !== 'touch' && !window.matchMedia('(max-width: 680px)').matches) return
+    if (event.target instanceof Element && event.target.closest('a, button, input, textarea, select, summary')) return
+    cancelLongPress()
+    const timer = setTimeout(() => {
+      longPress = undefined
+      ctxMenu = null
+      sheetOpen = true
+    }, 450)
+    longPress = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, timer }
+  }
+
+  function moveLongPress(event: PointerEvent) {
+    if (longPress?.pointerId === event.pointerId && Math.hypot(event.clientX - longPress.x, event.clientY - longPress.y) > 10) {
+      cancelLongPress()
+    }
+  }
+
+  function finishLongPress(event: PointerEvent) {
+    if (longPress?.pointerId === event.pointerId) cancelLongPress()
+  }
+
+  onDestroy(cancelLongPress)
+
   function openContext(event: MouseEvent) {
     if (editing) return
     event.preventDefault()
+    if (sheetOpen || longPress || (event instanceof PointerEvent && event.pointerType === 'touch')) return
     ctxMenu = { x: event.clientX, y: event.clientY }
+  }
+
+  function quote(row: Message) {
+    workspace.setReply(row.channel_id, row.thread_root_id, row)
+  }
+
+  function copyMessageLink(row: Message) {
+    const url = new URL(location.pathname, location.origin)
+    url.searchParams.set('channel', row.channel_id)
+    url.searchParams.set('message', row.id)
+    if (row.thread_root_id) url.searchParams.set('thread', row.thread_root_id)
+    void action(async () => {
+      await copyText(url.href)
+      workspace.toast('已复制消息链接', 'success')
+    })
   }
 
   async function toggleEditHistory() {
@@ -114,18 +171,34 @@
     })
   }
 
-  function handleContextAction(kind: 'reply' | 'thread' | 'forward' | 'select' | 'copy' | 'bookmark' | 'pin' | 'fork' | 'edit' | 'delete' | 'remind_20m' | 'remind_1h' | 'remind_9am') {
-    if (kind === 'reply') workspace.setReply(message.channel_id, message.thread_root_id, message)
-    else if (kind === 'thread') workspace.openThread(message.id)
-    else if (kind === 'forward') workspace.openForward([message.id])
-    else if (kind === 'select') workspace.toggleSelectMode(message.id)
-    else if (kind === 'copy') void copyText(message.content).then(() => workspace.toast('已复制消息文本', 'success'))
-    else if (kind === 'bookmark') void action(() => workspace.toggleBookmark(message))
-    else if (kind === 'pin') void togglePin()
-    else if (kind === 'fork') void action(() => workspace.forkFromMessage(message.id))
-    else if (kind === 'edit') beginEdit()
-    else if (kind === 'delete') void deleteMessage()
-    else if (kind === 'remind_20m' || kind === 'remind_1h' || kind === 'remind_9am') void scheduleReminder(kind)
+  function buildMessageActions(row: Message): MenuItem[] {
+    const items: MenuItem[] = [
+      {
+        id: 'copy', label: '复制文本', icon: Copy, onSelect: () => void action(async () => {
+          await copyText(row.content)
+          workspace.toast('已复制消息文本', 'success')
+        }),
+      },
+      { id: 'link', label: '复制消息链接', icon: Link2, onSelect: () => copyMessageLink(row) },
+      { id: 'forward', label: '转发消息', icon: Forward, onSelect: () => workspace.openForward([row.id]) },
+    ]
+    if (canPin) {
+      items.push({ id: 'pin', label: pinned ? '取消置顶' : '置顶消息', icon: pinned ? PinOff : Pin, separatorBefore: true, onSelect: () => void togglePin() })
+    }
+    items.push(
+      { id: 'bookmark', label: bookmarked ? '取消收藏' : '收藏消息', icon: Bookmark, separatorBefore: !canPin,
+        onSelect: () => void action(() => workspace.toggleBookmark(row)) },
+      { id: 'remind', label: '稍后提醒我', icon: BellRing, onSelect: () => { reminderOpen = true } },
+      { id: 'select', label: '多选消息', icon: CheckSquare, onSelect: () => workspace.toggleSelectMode(row.id) },
+      { id: 'fork', label: '从这里分叉', hint: '以此消息为起点新开一个对话分支', icon: GitFork, separatorBefore: true,
+        onSelect: () => void action(() => workspace.forkFromMessage(row.id)) },
+    )
+    if (canRegenerate) items.push({ id: 'regenerate', label: '重新生成', icon: RotateCcw, onSelect: () => void action(() => workspace.regenerate(row.id)) })
+    items.push({ id: 'quote', label: '引用回复', icon: Quote, separatorBefore: true, onSelect: () => quote(row) })
+    if (canThread) items.push({ id: 'thread', label: '回复进 Thread', icon: CornerUpLeft, onSelect: () => workspace.openThread(row.id) })
+    if (canEdit && row.status !== 'streaming') items.push({ id: 'edit', label: '编辑消息', icon: Pencil, onSelect: beginEdit })
+    if (canEdit) items.push({ id: 'delete', label: '删除消息', icon: Trash2, separatorBefore: true, danger: true, onSelect: () => void deleteMessage() })
+    return items
   }
 
   function answerPrompt(promptId: string, value: string, label?: string) {
@@ -138,7 +211,7 @@
     })
   }
 
-  function beginEdit() { mobileActions = false; content = message.content; error = ''; editing = true }
+  function beginEdit() { content = message.content; error = ''; editing = true }
 
   async function action(task: () => Promise<unknown>) {
     busy = true
@@ -156,31 +229,20 @@
   }
 
   async function deleteMessage() {
+    const row = message
+    const recallableText = isOwn && !hasFiles && row.content.trim() && Date.now() - row.created_at <= 120_000
+      ? row.content : null
+    if (isOwn && !row.reply_count && !workspace.findMessage(row.id)?.reply_count) {
+      workspace.deferDelete(row, recallableText)
+      return
+    }
     const ok = await workspace.confirm({
       title: '删除消息',
-      description: message.reply_count ? '确定删除这条消息及其全部 Thread 回复吗？此操作无法撤销。' : '确定删除这条消息吗？',
+      description: row.reply_count ? '确定删除这条消息及其全部 Thread 回复吗？此操作无法撤销' : '确定删除这条消息吗？',
       confirmLabel: '删除',
       danger: true,
     })
-    if (!ok) return
-    const recallableText = isOwn && !hasFiles && message.content.trim() && Date.now() - message.created_at <= 120_000
-      ? message.content : null
-    await action(async () => {
-      await remove(`/messages/${message.id}`)
-      if (recallableText) {
-        workspace.recalledDraft = {
-          channelId: message.channel_id,
-          threadId: message.thread_root_id,
-          text: recallableText,
-          at: Date.now(),
-        }
-      }
-      if (workspace.connection !== 'connected') {
-        await workspace.loadFeed(message.channel_id, message.thread_root_id, 'sync')
-        if (message.thread_root_id) await workspace.loadDetail(message.thread_root_id, true)
-        else if (workspace.threadId === message.id) workspace.closeThread()
-      }
-    })
+    if (ok) await action(() => workspace.deleteMessage(row, recallableText))
   }
 
   function togglePin() {
@@ -192,14 +254,14 @@
 
   function react(emoji: string) {
     emojiOpen = false
-    mobileActions = false
     return action(() => workspace.react(message.id, emoji))
   }
 </script>
 
 <article class="message-row" data-message-id={message.id} class:grouped={group} class:thread-root={threadRoot}
-  class:highlighted class:actions-open={mobileActions} class:is-own={isOwn} class:is-selected={workspace.selectedIds.includes(message.id)}
-  oncontextmenu={openContext}>
+  class:highlighted class:is-own={isOwn} class:is-selected={workspace.selectedIds.includes(message.id)}
+  oncontextmenu={openContext} onpointerdown={startLongPress} onpointermove={moveLongPress}
+  onpointerup={finishLongPress} onpointercancel={finishLongPress} onpointerleave={finishLongPress}>
   {#if workspace.selecting && !threadRoot}
     <label class="msg-select-box">
       <input type="checkbox" checked={workspace.selectedIds.includes(message.id)}
@@ -213,12 +275,6 @@
       </button>
     {:else}
       <time class="group-time" datetime={new Date(message.created_at).toISOString()} title={formatStamp(message.created_at)}>{formatTime(message.created_at)}</time>
-      {#if !editing}
-        <button type="button" class="icon-button mobile-action-toggle grouped-toggle" class:active-icon={mobileActions}
-          aria-label="消息操作" title="更多操作" onclick={() => { mobileActions = !mobileActions }}>
-          <MoreHorizontal size={14} />
-        </button>
-      {/if}
     {/if}
   </div>
 
@@ -255,12 +311,6 @@
           <button type="button" class="board-chip" class:done={message.board_status === 'done'}
             onclick={() => action(() => workspace.setBoardStatus(message, message.board_status === 'done' ? 'open' : 'done'))}>
             {#if message.board_status === 'done'}<CheckCircle2 size={12} /> 已处理{:else}<Circle size={12} /> 待处理{/if}
-          </button>
-        {/if}
-        {#if !editing}
-          <button type="button" class="icon-button mobile-action-toggle" class:active-icon={mobileActions}
-            aria-label="消息操作" title="更多操作" onclick={() => { mobileActions = !mobileActions }}>
-            <MoreHorizontal size={15} />
           </button>
         {/if}
       </header>
@@ -567,61 +617,55 @@
   </div>
 
   {#if !editing}
-    <div class="message-actions" class:mobile-open={mobileActions}>
-      <button class="icon-button quick-emoji" type="button" title="👍" onclick={() => void react('👍')}>👍</button>
-      <button class="icon-button" type="button" title="添加回应" aria-label="添加回应" onclick={() => { emojiOpen = !emojiOpen; mobileActions = false }}>
+    <button type="button" class="icon-button mobile-message-more" aria-haspopup="dialog"
+      title="更多消息操作" aria-label="更多消息操作" onclick={() => { sheetOpen = true }}>
+      <MoreHorizontal size={16} />
+    </button>
+    <div class="message-actions">
+      <button class="icon-button" type="button" title="添加回应" aria-label="添加回应" onclick={() => { emojiOpen = !emojiOpen }}>
         <SmilePlus size={14} />
       </button>
-      <button class="icon-button" type="button" title="引用回复" aria-label="引用回复"
-        onclick={() => { mobileActions = false; workspace.setReply(message.channel_id, message.thread_root_id, message) }}>
+      {#if canThread}
+        <button class="icon-button" type="button" title="回复进 Thread" aria-label="回复进 Thread"
+          onclick={() => workspace.openThread(message.id)}><CornerUpLeft size={14} /></button>
+      {/if}
+      <button class="icon-button" type="button" title="引用回复" aria-label="引用回复" onclick={() => quote(message)}>
         <Quote size={14} />
       </button>
-      <button class="icon-button" type="button" title="转发消息" aria-label="转发消息"
-        onclick={() => { mobileActions = false; workspace.openForward([message.id]) }}>
-        <Forward size={14} />
-      </button>
-      {#if !message.thread_root_id && !threadRoot}
-        <button class="icon-button" type="button" title="回复进 Thread" aria-label="回复进 Thread"
-          onclick={() => { mobileActions = false; workspace.openThread(message.id) }}>
-          <CornerUpLeft size={14} />
-        </button>
+      {#if isOwn && message.status !== 'streaming'}
+        <button class="icon-button" type="button" title="编辑消息" aria-label="编辑消息" onclick={beginEdit}><Pencil size={14} /></button>
       {/if}
-      <button class="icon-button" type="button" title="从此消息分叉新分支" aria-label="从此消息分叉"
-        onclick={() => { mobileActions = false; void action(() => workspace.forkFromMessage(message.id)) }}>
-        <GitFork size={14} />
-      </button>
-      <button class="icon-button" class:bookmarked type="button" title={bookmarked ? '取消收藏' : '收藏消息'} aria-label={bookmarked ? '取消收藏' : '收藏消息'}
-        onclick={() => { mobileActions = false; void action(() => workspace.toggleBookmark(message)) }}>
-        <Bookmark size={14} />
-      </button>
-      {#if isBotMsg && message.status !== 'streaming' && !author.disabled}
-        <button class="icon-button" type="button" title="重新生成" aria-label="重新生成"
-          onclick={() => { mobileActions = false; void action(() => workspace.regenerate(message.id)) }}>
-          <RotateCcw size={14} />
-        </button>
-      {/if}
-      {#if canEdit && message.status !== 'streaming'}
-        <button class="icon-button" type="button" title="编辑消息" aria-label="编辑消息" onclick={beginEdit}>
-          <Pencil size={14} />
-        </button>
-      {/if}
-      {#if canPin}
-        <button class="icon-button" type="button" title={pinned ? '取消置顶' : '置顶消息'} aria-label={pinned ? '取消置顶' : '置顶消息'}
-          onclick={() => { mobileActions = false; void togglePin() }}>
-          {#if pinned}<PinOff size={14} />{:else}<Pin size={14} />{/if}
-        </button>
-      {/if}
-      {#if canEdit}
-        <button class="icon-button danger-on-hover" type="button" title="删除消息" aria-label="删除消息"
-          onclick={() => { mobileActions = false; void deleteMessage() }}>
-          <Trash2 size={14} />
-        </button>
-      {/if}
+      <Menu items={actions} label="消息操作">
+        {#snippet trigger(props)}
+          <button type="button" {...props} class="icon-button" title="更多消息操作" aria-label="更多消息操作">
+            <MoreHorizontal size={14} />
+          </button>
+        {/snippet}
+      </Menu>
     </div>
   {/if}
 </article>
 
 {#if ctxMenu}
-  <MessageContextMenu x={ctxMenu.x} y={ctxMenu.y} {message} {canEdit} {canPin} {bookmarked} {pinned}
-    close={() => { ctxMenu = null }} onAction={handleContextAction} />
+  {#key ctxMenu}
+    <MessageContextMenu point={ctxMenu} items={actions} close={() => { ctxMenu = null }} />
+  {/key}
+{/if}
+
+{#if sheetOpen}
+  <MessageActionSheet items={actions} close={() => { sheetOpen = false }} react={(emoji) => void react(emoji)}
+    openEmoji={() => { emojiOpen = true }} />
+{/if}
+
+{#if reminderOpen}
+  <Dialog title="稍后提醒我" close={() => { reminderOpen = false }}>
+    <div class="row-actions">
+      {#each [{ id: 'remind_20m', label: '20 分钟后' }, { id: 'remind_1h', label: '1 小时后' },
+        { id: 'remind_9am', label: '明早 09:00' }] as const as option (option.id)}
+        <button type="button" class="button quiet" onclick={() => { reminderOpen = false; void scheduleReminder(option.id) }}>
+          {option.label}
+        </button>
+      {/each}
+    </div>
+  </Dialog>
 {/if}

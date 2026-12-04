@@ -19,6 +19,8 @@
   let lazyRetry = $state(0)
   const workbenchLoader = $derived(loadWorkbench(workspace.rightMode, lazyRetry))
   const workbenchProps = $derived(workspace.rightMode === 'inbox' ? { workspace } : { workspace, channel })
+  const pins = $derived(workspace.pins.filter(item => !workspace.pendingDeleteIds.has(item.id)))
+  const bookmarks = $derived(workspace.bookmarks.filter(item => !workspace.pendingDeleteIds.has(item.message.id)))
 
   const filteredFiles = $derived(workspace.files.filter(item => {
     if (fileFilter === 'image') return imageMime(item.attachment.mime)
@@ -44,10 +46,10 @@
   {#if workspace.rightMode === 'pins'}
     {#if workspace.pinsLoading}
       <div class="feed-status"><span class="spinner"></span> 正在加载置顶…</div>
-    {:else if !workspace.pins.length}
+    {:else if !pins.length}
       <div class="feed-status">当前频道暂无置顶消息</div>
     {:else}
-      {#each workspace.pins as item (item.id)}
+      {#each pins as item (item.id)}
         <article class="drawer-card">
           <div class="drawer-card-head">
             <Avatar user={item.author} size={22} />
@@ -100,10 +102,10 @@
   {:else if workspace.rightMode === 'bookmarks'}
     {#if workspace.bookmarksLoading}
       <div class="feed-status"><span class="spinner"></span> 正在加载收藏…</div>
-    {:else if !workspace.bookmarks.length}
+    {:else if !bookmarks.length}
       <div class="feed-status">还没有收藏消息，悬停任意消息点书签即可收藏</div>
     {:else}
-      {#each workspace.bookmarks as item (item.message.id)}
+      {#each bookmarks as item (item.message.id)}
         <article class="drawer-card">
           <div class="drawer-card-head">
             <Avatar user={item.message.author} size={22} />

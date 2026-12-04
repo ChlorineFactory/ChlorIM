@@ -15,7 +15,7 @@
   } = $props()
 
   const feed = $derived(workspace.feed(channel.id, thread))
-  const rows = $derived(feed?.rows ?? [])
+  const rows = $derived((feed?.rows ?? []).filter(message => !workspace.pendingDeleteIds.has(message.id)))
   const feedBlocks = $derived.by(() => {
     const out: Array<
       | { kind: 'single'; row: typeof rows[number]; prev: typeof rows[number] | undefined }

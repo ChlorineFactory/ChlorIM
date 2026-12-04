@@ -13,6 +13,9 @@
         {:else if item.kind === 'error'}<OctagonAlert size={15} />
         {:else}<Info size={15} />{/if}
         <span>{item.text}</span>
+        {#if item.action}
+          <button type="button" class="button quiet compact" onclick={item.action.run}>{item.action.label}</button>
+        {/if}
         <button type="button" class="icon-button" title="关闭通知" aria-label="关闭通知"
           onclick={() => workspace.dismissToast(item.id)}><X size={13} /></button>
       </div>

@@ -63,10 +63,11 @@ export function errorText(error: unknown) {
 
 export async function api<T>(
   path: string, schema: ZodType<T, ZodTypeDef, unknown>, method = 'GET', payload?: unknown, signal?: AbortSignal,
+  keepalive = false,
 ): Promise<T> {
   const multipart = payload instanceof FormData
   const response = await fetch('/api' + path, {
-    method, credentials: 'same-origin', signal,
+    method, credentials: 'same-origin', signal, keepalive,
     headers: payload !== undefined && !multipart ? { 'Content-Type': 'application/json' } : undefined,
     body: multipart ? payload : payload !== undefined ? JSON.stringify(payload) : undefined,
   })
@@ -106,6 +107,8 @@ export const sendMessage = (channel: string, payload: SendMessageRequest, signal
   api(`/channels/${channel}/messages`, messageSchema, 'POST', payload, signal)
 
 export const remove = (path: string) => api(path, okResponseSchema, 'DELETE')
+export const removeMessage = (id: string, keepalive = false) =>
+  api(`/messages/${id}`, okResponseSchema, 'DELETE', undefined, undefined, keepalive)
 
 export const toggleReaction = (messageId: string, emoji: string): Promise<{ reactions: ReactionSummary[] }> =>
   api(`/messages/${messageId}/reactions`, reactionToggleResponseSchema, 'POST', { emoji })

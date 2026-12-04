@@ -15,6 +15,7 @@
 </script>
 
 <script lang="ts">
+  import { onMount } from 'svelte'
   import type { Snippet } from 'svelte'
 
   type TriggerProps = {
@@ -24,10 +25,12 @@
     onkeydown: (event: KeyboardEvent) => void
   }
 
-  let { items, trigger, label }: {
+  let { items, trigger, label, point, onClose }: {
     items: MenuItem[]
-    trigger: Snippet<[TriggerProps]>
+    trigger?: Snippet<[TriggerProps]>
     label: string
+    point?: { x: number; y: number }
+    onClose?: () => void
   } = $props()
 
   let panel: HTMLDivElement
@@ -39,31 +42,39 @@
   }
 
   function positionMenu() {
-    if (!panel.matches(':popover-open') || !anchor) return
-    const target = anchor.getBoundingClientRect()
+    if (!panel.matches(':popover-open')) return
+    const target = point ? { top: point.y, bottom: point.y, right: point.x } : anchor?.getBoundingClientRect()
+    if (!target) return
     const gap = 6
     const availableBelow = window.innerHeight - target.bottom - gap * 2
     const availableAbove = target.top - gap * 2
     const above = panel.scrollHeight > availableBelow && availableAbove > availableBelow
     panel.style.maxHeight = `${Math.max(0, above ? availableAbove : availableBelow)}px`
     const { width, height } = panel.getBoundingClientRect()
-    panel.style.left = `${Math.max(gap, Math.min(target.right - width, window.innerWidth - width - gap))}px`
+    const left = point ? target.right : target.right - width
+    panel.style.left = `${Math.max(gap, Math.min(left, window.innerWidth - width - gap))}px`
     panel.style.top = `${above ? target.top - gap - height : target.bottom + gap}px`
   }
 
-  function show(triggerElement: HTMLElement) {
+  function show(triggerElement: HTMLElement | null) {
     anchor = triggerElement
     panel.showPopover()
     open = true
     positionMenu()
-    buttons()[0]?.focus({ preventScroll: true })
+    const first = buttons()[0] ?? panel
+    first.focus({ preventScroll: true })
   }
 
   function close(restoreFocus = false) {
     if (panel.matches(':popover-open')) panel.hidePopover()
     open = false
     if (restoreFocus && anchor?.isConnected) anchor.focus({ preventScroll: true })
+    onClose?.()
   }
+
+  onMount(() => {
+    if (point) show(document.activeElement instanceof HTMLElement ? document.activeElement : null)
+  })
 
   function toggle(event: MouseEvent) {
     if (open) close(true)
@@ -105,7 +116,7 @@
     if (!open) return
     const outside = (event: PointerEvent) => {
       if (!(event.target instanceof Node)) return
-      if (!panel.contains(event.target) && !anchor?.contains(event.target)) close()
+      if (!panel.contains(event.target) && (point || !anchor?.contains(event.target))) close()
     }
     window.addEventListener('pointerdown', outside)
     window.addEventListener('resize', positionMenu)
@@ -118,7 +129,7 @@
   })
 </script>
 
-{@render trigger({ 'aria-haspopup': 'menu', 'aria-expanded': open, onclick: toggle, onkeydown: onTriggerKey })}
+{@render trigger?.({ 'aria-haspopup': 'menu', 'aria-expanded': open, onclick: toggle, onkeydown: onTriggerKey })}
 
 <div bind:this={panel} class="action-menu" popover="manual" role="menu" aria-label={label} onkeydown={onMenuKey} tabindex="-1">
   {#each items as item (item.id)}

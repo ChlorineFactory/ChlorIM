@@ -20,9 +20,12 @@
         else workspace.openSearch()
       }
     }
+    const onPageHide = () => { void workspace.flushDeferredDeletes() }
     window.addEventListener('keydown', onKey)
+    window.addEventListener('pagehide', onPageHide)
     return () => {
       window.removeEventListener('keydown', onKey)
+      window.removeEventListener('pagehide', onPageHide)
       workspace.dispose()
     }
   })

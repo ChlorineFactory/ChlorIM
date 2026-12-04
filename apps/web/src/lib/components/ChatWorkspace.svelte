@@ -96,7 +96,8 @@
     workspace.rightOpen && (workspace.rightMode === 'code' || workspace.rightMode === 'git' || workspace.rightMode === 'terminal' || workspace.rightMode === 'artifacts'),
   )
   const activeRunsInChannel = $derived(channel ? (workspace.channelActivity[channel.id] ?? []) : [])
-  const currentPinBanner = $derived(channel && !pinBannerDismissed[channel.id] && workspace.pins.length ? workspace.pins[pinBannerIdx % workspace.pins.length] : null)
+  const visiblePins = $derived(workspace.pins.filter(item => !workspace.pendingDeleteIds.has(item.id)))
+  const currentPinBanner = $derived(channel && !pinBannerDismissed[channel.id] && visiblePins.length ? visiblePins[pinBannerIdx % visiblePins.length] : null)
   const recallBanner = $derived(
     workspace.recalledDraft && channel && workspace.recalledDraft.channelId === channel.id && Date.now() - workspace.recalledDraft.at < 120_000
       ? workspace.recalledDraft : null,
@@ -341,9 +342,9 @@
           <strong>{currentPinBanner.webhook_name ?? currentPinBanner.author.display_name}：</strong>
           <span>{currentPinBanner.content.replace(/\s+/g, ' ').slice(0, 120) || '[附件消息]'}</span>
         </button>
-        {#if workspace.pins.length > 1}
-          <button type="button" class="choice-quick" onclick={() => { pinBannerIdx = (pinBannerIdx + 1) % workspace.pins.length }}>
-            {(pinBannerIdx % workspace.pins.length) + 1}/{workspace.pins.length}
+        {#if visiblePins.length > 1}
+          <button type="button" class="choice-quick" onclick={() => { pinBannerIdx = (pinBannerIdx + 1) % visiblePins.length }}>
+            {(pinBannerIdx % visiblePins.length) + 1}/{visiblePins.length}
           </button>
         {/if}
         <button type="button" class="icon-button" title="收起置顶条" onclick={() => { pinBannerDismissed = { ...pinBannerDismissed, [channel.id]: true } }}>

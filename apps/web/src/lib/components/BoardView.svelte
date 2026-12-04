@@ -29,6 +29,7 @@
   let tagDrafts = $state<Record<string, string>>({})
 
   const feed = $derived(workspace.feed(channel.id, null))
+  const visibleRows = $derived((feed?.rows ?? []).filter(message => !workspace.pendingDeleteIds.has(message.id)))
   const roomBots = $derived(workspace.roomMembers.filter(m => m.kind === 'bot' && !m.disabled))
   const roomHumans = $derived(workspace.roomMembers.filter(m => m.kind === 'human' && !m.disabled))
 
@@ -39,7 +40,7 @@
 
   const allCards = $derived.by(() => {
     const q = tagQuery.trim().toLowerCase()
-    return (feed?.rows ?? []).slice().reverse().filter(item => {
+    return visibleRows.slice().reverse().filter(item => {
       if (onlyMine && item.assignee_user_id !== workspace.user?.id) return false
       if (prioFilter !== 'all' && item.board_priority !== prioFilter) return false
       if (q) {
@@ -68,7 +69,7 @@
 <div class="board-shell kanban-shell">
   <div class="board-toolbar">
     <div class="board-tabs">
-      <button type="button" class:active={!onlyMine} onclick={() => { onlyMine = false }}>全部任务 ({feed?.rows.length ?? 0})</button>
+      <button type="button" class:active={!onlyMine} onclick={() => { onlyMine = false }}>全部任务 ({visibleRows.length})</button>
       <button type="button" class:active={onlyMine} onclick={() => { onlyMine = true }}>
         <CheckSquare size={12} /> 指派给我
       </button>
@@ -88,7 +89,7 @@
 
   {#if !feed?.loaded && !feed?.error}
     <div class="feed-status"><span class="spinner"></span> 正在加载看板…</div>
-  {:else if !(feed?.rows.length)}
+  {:else if !visibleRows.length}
     <div class="board-empty">
       <StickyNote size={30} />
       <h3>研发看板还是空的</h3>
