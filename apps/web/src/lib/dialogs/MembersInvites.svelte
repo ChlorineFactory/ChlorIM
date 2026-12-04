@@ -16,8 +16,10 @@
   let invites = $state<Invite[]>([])
   let maxUses = $state<number | undefined>(5)
   let expiry = $state('')
+  let inviteRoleIds = $state<string[]>([])
   let busy = $state(false)
   let error = $state('')
+  const assignableRoles = $derived(workspace.roles.filter(r => !r.is_default))
 
   let resetTarget = $state<Member | null>(null)
   let resetPassword = $state('')
@@ -35,9 +37,14 @@
   async function createInvite(event: SubmitEvent) {
     event.preventDefault()
     await action(async () => {
-      const input = inviteCreateSchema.parse({ max_uses: maxUses, expires_at: expiry ? new Date(expiry).valueOf() : null })
+      const input = inviteCreateSchema.parse({
+        max_uses: maxUses,
+        expires_at: expiry ? new Date(expiry).valueOf() : null,
+        role_ids: inviteRoleIds,
+      })
       const invite = await api('/invites', inviteSchema, 'POST', input)
       invites = [invite, ...invites]
+      inviteRoleIds = []
       workspace.toast('已生成邀请码', 'success')
     })
   }
@@ -105,6 +112,17 @@
         <label>可用次数<input type="number" bind:value={maxUses} min="1" max="1000" step="1" required /></label>
         <label>过期时间（可选）<input type="datetime-local" bind:value={expiry} /></label>
       </div>
+      {#if assignableRoles.length}
+        <div class="choice-toolbar" style="flex-wrap: wrap;">
+          <small class="muted">注册后自动赋予角色：</small>
+          {#each assignableRoles as r (r.id)}
+            <label class="chip-toggle">
+              <input type="checkbox" value={r.id} bind:group={inviteRoleIds} />
+              <span style={r.color ? `color:${r.color}` : ''}>{r.name}</span>
+            </label>
+          {/each}
+        </div>
+      {/if}
       <button class="button primary self-start" type="submit" disabled={busy}><Plus size={15} /> 生成邀请码</button>
     </form>
 

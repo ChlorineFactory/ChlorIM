@@ -5,7 +5,7 @@ import type SQLite from 'better-sqlite3'
 import type { BetterSQLite3Database, drizzle as BetterDrizzle } from 'drizzle-orm/better-sqlite3'
 import { index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core'
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
-import type { BoardStatus, BridgeRuntime, DriverName, MessageBlock, PermissionMode, PresenceStatus } from '@chiorim/shared'
+import type { BoardStatus, BridgeRuntime, ChannelPermission, DriverName, MessageBlock, NotifyLevel, PermissionMode, PresenceStatus } from '@chiorim/shared'
 
 export const users = sqliteTable('users', {
   id: text().primaryKey(), kind: text({ enum: ['human', 'bot'] }).notNull(),
@@ -15,6 +15,7 @@ export const users = sqliteTable('users', {
   disabled: integer({ mode: 'boolean' }).notNull().default(false),
   presence_status: text({ enum: ['online', 'busy', 'away'] }).$type<PresenceStatus>().notNull().default('online'),
   status_text: text().notNull().default(''),
+  dnd_until: integer(),
   created_at: integer().notNull(),
 })
 export const sessions = sqliteTable('sessions', {
@@ -26,6 +27,7 @@ export const sessions = sqliteTable('sessions', {
 export const invites = sqliteTable('invites', {
   code: text().primaryKey(), created_by: text().notNull().references(() => users.id),
   max_uses: integer().notNull().default(1), used_count: integer().notNull().default(0),
+  role_ids_json: text({ mode: 'json' }).$type<string[]>().notNull().default([]),
   expires_at: integer(), created_at: integer().notNull(),
 })
 export const providers = sqliteTable('providers', {
@@ -69,6 +71,8 @@ export const channels = sqliteTable('channels', {
   work_dir: text(),
   dm_key: text().unique(),
   pinned_message_id: text().references((): AnySQLiteColumn => messages.id, { onDelete: 'set null' }),
+  archived_at: integer(),
+  slow_mode_seconds: integer().notNull().default(0),
   created_by: text().notNull().references(() => users.id), created_at: integer().notNull(),
 }, t => [index('channels_workspace').on(t.workspace_id)])
 export const channelMembers = sqliteTable('channel_members', {
@@ -76,6 +80,9 @@ export const channelMembers = sqliteTable('channel_members', {
   user_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
   last_read_message_id: text(), last_read_at: integer().notNull().default(0),
   muted: integer({ mode: 'boolean' }).notNull().default(false),
+  starred: integer({ mode: 'boolean' }).notNull().default(false),
+  mention_count: integer().notNull().default(0),
+  notify_level: text({ enum: ['all', 'mentions', 'mute'] }).$type<NotifyLevel>().notNull().default('all'),
   joined_at: integer().notNull(),
 }, t => [primaryKey({ columns: [t.channel_id, t.user_id] }), index('channel_members_user').on(t.user_id)])
 export const messages = sqliteTable('messages', {
@@ -230,6 +237,39 @@ export const imBridges = sqliteTable('im_bridges', {
   created_by: text().notNull().references(() => users.id),
   created_at: integer().notNull(),
 })
+export const roles = sqliteTable('roles', {
+  id: text().primaryKey(),
+  name: text().notNull(),
+  color: text(),
+  position: integer().notNull().default(0),
+  is_default: integer({ mode: 'boolean' }).notNull().default(false),
+  permissions_json: text({ mode: 'json' }).$type<ChannelPermission[]>().notNull().default([]),
+  created_at: integer().notNull(),
+})
+export const userRoles = sqliteTable('user_roles', {
+  user_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  role_id: text().notNull().references(() => roles.id, { onDelete: 'cascade' }),
+  assigned_at: integer().notNull(),
+}, t => [primaryKey({ columns: [t.user_id, t.role_id] }), index('user_roles_role').on(t.role_id)])
+export const channelPermissionOverwrites = sqliteTable('channel_permission_overwrites', {
+  channel_id: text().notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  target_type: text({ enum: ['role', 'user'] }).notNull(),
+  target_id: text().notNull(),
+  allow_json: text({ mode: 'json' }).$type<ChannelPermission[]>().notNull().default([]),
+  deny_json: text({ mode: 'json' }).$type<ChannelPermission[]>().notNull().default([]),
+  updated_at: integer().notNull(),
+}, t => [primaryKey({ columns: [t.channel_id, t.target_type, t.target_id] })])
+export const inboxItems = sqliteTable('inbox_items', {
+  id: text().primaryKey(),
+  user_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  kind: text({ enum: ['mention', 'reply', 'thread', 'approval'] }).notNull(),
+  channel_id: text().notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  message_id: text().notNull().references(() => messages.id, { onDelete: 'cascade' }),
+  actor_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  excerpt: text().notNull().default(''),
+  read_at: integer(),
+  created_at: integer().notNull(),
+}, t => [index('inbox_items_user').on(t.user_id, t.read_at, t.created_at)])
 
 const migrations = [`
 CREATE TABLE users (
@@ -487,6 +527,61 @@ CREATE TABLE im_bridges (
   created_at INTEGER NOT NULL
 );
 ALTER TABLE bots ADD COLUMN daily_budget_usd REAL;
+`, `
+CREATE TABLE roles (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  color TEXT,
+  position INTEGER NOT NULL DEFAULT 0,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  permissions_json TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO roles (id, name, color, position, is_default, permissions_json, created_at)
+VALUES (
+  'everyone',
+  '@everyone',
+  NULL,
+  0,
+  1,
+  '["view_channel","send_messages","attach_files","add_reactions","trigger_bots","use_workbench"]',
+  CAST(strftime('%s','now') AS INTEGER) * 1000
+);
+CREATE TABLE user_roles (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  assigned_at INTEGER NOT NULL,
+  PRIMARY KEY(user_id, role_id)
+);
+CREATE INDEX user_roles_role ON user_roles(role_id);
+CREATE TABLE channel_permission_overwrites (
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  target_type TEXT NOT NULL CHECK(target_type IN ('role', 'user')),
+  target_id TEXT NOT NULL,
+  allow_json TEXT NOT NULL DEFAULT '[]',
+  deny_json TEXT NOT NULL DEFAULT '[]',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(channel_id, target_type, target_id)
+);
+ALTER TABLE invites ADD COLUMN role_ids_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE channels ADD COLUMN archived_at INTEGER;
+ALTER TABLE channels ADD COLUMN slow_mode_seconds INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE channel_members ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE channel_members ADD COLUMN mention_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE channel_members ADD COLUMN notify_level TEXT NOT NULL DEFAULT 'all' CHECK(notify_level IN ('all', 'mentions', 'mute'));
+ALTER TABLE users ADD COLUMN dnd_until INTEGER;
+CREATE TABLE inbox_items (
+  id TEXT PRIMARY KEY NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('mention', 'reply', 'thread', 'approval')),
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  actor_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  excerpt TEXT NOT NULL DEFAULT '',
+  read_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX inbox_items_user ON inbox_items(user_id, read_at, created_at);
 `]
 
 export type Database = BetterSQLite3Database
@@ -579,3 +674,6 @@ export type UsageLogRow = typeof usageLogs.$inferSelect
 export type PolicyRuleRow = typeof policyRules.$inferSelect
 export type SkillRow = typeof skills.$inferSelect
 export type ImBridgeRow = typeof imBridges.$inferSelect
+export type RoleRow = typeof roles.$inferSelect
+export type ChannelPermissionOverwriteRow = typeof channelPermissionOverwrites.$inferSelect
+export type InboxItemRow = typeof inboxItems.$inferSelect

@@ -33,7 +33,7 @@ function cookieToken(request: IncomingMessage) {
 type ChiorServer = OpenDatabase & { app: App; server: Server; close(): Promise<void> }
 
 export function createChiorServer(options: ServerOptions = {}): ChiorServer {
-  const { app, identity, sessionById, botIdentity, allowedOrigin, sqlite, db, chat, engine, realtime, localRunner, opsLog, automation, imBridge } = createApp(options)
+  const { app, identity, sessionById, botIdentity, allowedOrigin, sqlite, db, chat, engine, realtime, localRunner, opsLog, automation, imBridge, permissions } = createApp(options)
   const server = createServer(getRequestListener(app.fetch))
   server.on('listening', () => {
     const addr = server.address()
@@ -193,12 +193,13 @@ export function createChiorServer(options: ServerOptions = {}): ChiorServer {
       const token = cookieToken(request)
       const auth = identity(token) ?? identity(url.searchParams.get('token') ?? undefined)
       if (!auth) return reject(socket, '401 Unauthorized')
-      if (auth.user.disabled || !auth.user.is_admin || !localRunner.enabled) return reject(socket, '403 Forbidden')
+      if (auth.user.disabled || !localRunner.enabled) return reject(socket, '403 Forbidden')
       const channelId = url.searchParams.get('channel_id')
       if (!channelId) return reject(socket, '400 Bad Request')
       let cwd: string
       try {
         const channel = chat.access(channelId, auth.user.id)
+        permissions.requirePerm(auth.user.id, channel, 'use_terminal')
         const workDir = chat.effectiveWorkDir(channel)
         if (!workDir) return reject(socket, '400 Bad Request')
         cwd = localRunner.resolveDir(workDir)

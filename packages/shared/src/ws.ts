@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import {
-  bridgeFsEntrySchema, channelSchema, contextEntrySchema, idSchema, memberSchema, messageSchema,
+  bridgeFsEntrySchema, channelSchema, contextEntrySchema, idSchema, inboxItemSchema, memberSchema, messageSchema,
   promptBlockSchema, reactionSummarySchema, runtimeSchema, senderSchema, toolSchema, userSchema, workspaceSchema,
 } from './domain.js'
 import { hasMessageContent, messageFields } from './rest.js'
@@ -43,6 +43,19 @@ export const clientDownSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('channel.removed'), channel_id: idSchema }),
   z.object({ type: z.literal('workspace.updated'), workspace: workspaceSchema }),
   z.object({ type: z.literal('workspace.removed'), workspace_id: idSchema }),
+  z.object({ type: z.literal('read.updated'), channel_id: idSchema, user_id: idSchema, last_read_message_id: idSchema }),
+  z.object({ type: z.literal('inbox.created'), item: inboxItemSchema }),
+  z.object({ type: z.literal('roles.updated') }),
+  z.object({
+    type: z.literal('channel.activity'),
+    channel_id: idSchema,
+    runs: z.array(z.object({
+      bot_id: idSchema,
+      bot_name: z.string(),
+      triggered_by: z.string(),
+      queued: z.number().int().nonnegative(),
+    })),
+  }),
   z.object({ type: z.literal('error'), error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }), client_nonce: nonce.optional() }),
   pong,
 ]).refine(value => value.type !== 'message.delta' || validDelta(value))

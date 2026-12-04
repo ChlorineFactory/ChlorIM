@@ -60,13 +60,18 @@ function resolveInsideRoot(rootReal: string, relInput?: string | null): string {
   return real
 }
 
-function runGit(cwd: string, args: string[], timeoutMs = 15_000): Promise<{ code: number; stdout: string; stderr: string }> {
+function runGit(
+  cwd: string,
+  args: string[],
+  timeoutMs = 15_000,
+  extraEnv?: Record<string, string>,
+): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolveGit, rejectGit) => {
     execFile('git', args, {
       cwd,
       timeout: timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', ...extraEnv },
     }, (error, stdout, stderr) => {
       if (error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
         rejectGit(new ApiFailure(500, 'GIT_UNAVAILABLE', 'git is not installed on this server'))
@@ -175,11 +180,12 @@ function readLocalFile(filePath: string, maxBytes = MAX_FILE_BYTES) {
   }
 }
 
-export function registerWorkbench(app: App, { db, chat, realtime, localRunner }: Services) {
+export function registerWorkbench(app: App, { db, chat, realtime, localRunner, permissions }: Services) {
   function resolveTarget(channelId: string, user: User):
     | { kind: 'local'; rootReal: string; rootDisplay: string }
     | { kind: 'bridge'; botId: string; rootDisplay: string } {
     const channel = chat.access(channelId, user.id)
+    permissions.requirePerm(user.id, channel, 'use_workbench', '你没有权限访问此频道的代码工作台')
     const effective = chat.effectiveWorkDir(channel)
     if (!effective) fail(400, 'NO_WORK_DIR', 'This channel is not bound to a folder')
     const ws = channel.workspace_id
@@ -197,7 +203,8 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner }:
   }
 
   function requireLocalWrite(channelId: string, user: User) {
-    adminOnly(user)
+    const channel = chat.access(channelId, user.id)
+    permissions.requirePerm(user.id, channel, 'git_write', '需要 git_write 频道权限才能执行 Git 写操作')
     const target = resolveTarget(channelId, user)
     if (target.kind !== 'local') {
       fail(400, 'REMOTE_GIT_READONLY', 'Git write operations are currently supported on local host workspaces only')
@@ -435,7 +442,8 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner }:
   })
 
   app.post('/api/channels/:id/git/commit', async c => {
-    const target = requireLocalWrite(c.req.param('id'), c.get('user'))
+    const user = c.get('user')
+    const target = requireLocalWrite(c.req.param('id'), user)
     const input = await body(c, gitCommitSchema)
     const top = await runGit(target.rootReal, ['rev-parse', '--show-toplevel'])
     if (top.code !== 0 || !top.stdout.trim()) fail(400, 'NOT_A_GIT_REPO', 'Directory is not a Git repository')
@@ -444,7 +452,14 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner }:
       const addRes = await runGit(repoRoot, ['add', '-A'])
       if (addRes.code !== 0) fail(400, 'GIT_ERROR', addRes.stderr.trim() || 'git add failed')
     }
-    const commitRes = await runGit(repoRoot, ['commit', '-m', input.message])
+    const authorName = user.display_name || user.username
+    const authorEmail = `${user.username}@chlorim.local`
+    const commitRes = await runGit(repoRoot, ['commit', '-m', input.message], 15_000, {
+      GIT_AUTHOR_NAME: authorName,
+      GIT_AUTHOR_EMAIL: authorEmail,
+      GIT_COMMITTER_NAME: authorName,
+      GIT_COMMITTER_EMAIL: authorEmail,
+    })
     if (commitRes.code !== 0) {
       fail(400, 'GIT_COMMIT_FAILED', (commitRes.stderr || commitRes.stdout).trim().slice(0, 500) || 'Nothing to commit')
     }

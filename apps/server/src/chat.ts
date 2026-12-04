@@ -5,6 +5,8 @@ import type { Channel, ClientDown, Message, ReactionSummary, SendMessageRequest,
 import { bots, channelMembers, channelPins, channels, messages, queuedRuns, reactions, users, workspaces } from './db.js'
 import type { ChannelRow, Database, MessageRow, UserRow, WorkspaceRow } from './db.js'
 import { fail } from './errors.js'
+import type { InboxService } from './inbox.js'
+import type { PermissionService } from './permissions.js'
 
 export const publicUser = ({ password_hash: _, ...user }: UserRow): User => user
 export const MAX_BOT_HOPS = 2
@@ -21,8 +23,13 @@ export function resolveEffectiveWorkDir(workspaceDir?: string | null, channelDir
   return ws || null
 }
 
-export function createChat(db: Database, publish: (event: ClientDown, channelId?: string, nonceOwner?: string) => void,
-  direct: (userId: string, event: ClientDown) => void) {
+export function createChat(
+  db: Database,
+  publish: (event: ClientDown, channelId?: string, nonceOwner?: string) => void,
+  direct: (userId: string, event: ClientDown) => void,
+  permissions?: PermissionService,
+  inbox?: InboxService,
+) {
   function memberIds(id: string) {
     return db.select({ id: channelMembers.user_id }).from(channelMembers).where(eq(channelMembers.channel_id, id)).all().map(row => row.id)
   }
@@ -39,19 +46,30 @@ export function createChat(db: Database, publish: (event: ClientDown, channelId?
   }
 
   function access(id: string, userId: string) {
+    const room = channelRow(id)
+    if (permissions) {
+      if (!permissions.has(userId, room, 'view_channel')) fail(404, 'CHANNEL_NOT_FOUND', 'Channel not found')
+      return room
+    }
     if (!membership(id, userId)) fail(404, 'CHANNEL_NOT_FOUND', 'Channel not found')
-    return channelRow(id)
+    return room
   }
 
   function manageChannel(id: string, user: User) {
     const channel = user.is_admin ? channelRow(id) : access(id, user.id)
-    if (!user.is_admin && channel.created_by !== user.id) fail(403, 'FORBIDDEN', 'Channel owner or administrator required')
+    if (!user.is_admin && channel.created_by !== user.id && !permissions?.has(user.id, channel, 'manage_channel')) {
+      fail(403, 'FORBIDDEN', 'Channel owner or administrator required')
+    }
     return channel
   }
 
   function visible(userId: string) {
-    return db.select({ channel: channels }).from(channelMembers).innerJoin(channels, eq(channels.id, channelMembers.channel_id))
-      .where(eq(channelMembers.user_id, userId)).orderBy(channels.created_at, channels.id).all().map(row => row.channel)
+    if (!permissions) {
+      return db.select({ channel: channels }).from(channelMembers).innerJoin(channels, eq(channels.id, channelMembers.channel_id))
+        .where(eq(channelMembers.user_id, userId)).orderBy(channels.created_at, channels.id).all().map(row => row.channel)
+    }
+    const all = db.select().from(channels).orderBy(channels.created_at, channels.id).all()
+    return all.filter(room => permissions.has(userId, room, 'view_channel'))
   }
 
   function workspaceRow(id: string): WorkspaceRow {
@@ -107,7 +125,15 @@ export function createChat(db: Database, publish: (event: ClientDown, channelId?
       unread: sql<number>`count(case when ${messages.author_id} <> ${userId} and
         ${messages.id} > ${read?.last_read_message_id ?? ''} then 1 end)`,
     }).from(messages).where(eq(messages.channel_id, row.id)).get()!
+    const latestMsg = db.select({
+      content: messages.content,
+      webhook_name: messages.webhook_name,
+      author_name: users.display_name,
+    }).from(messages).innerJoin(users, eq(users.id, messages.author_id))
+      .where(and(eq(messages.channel_id, row.id), isNull(messages.thread_root_id)))
+      .orderBy(desc(messages.id)).limit(1).get()
     const pinned_count = db.select({ count: sql<number>`count(*)` }).from(channelPins).where(eq(channelPins.channel_id, row.id)).get()!.count
+    const my_permissions = permissions ? [...permissions.resolveChannelPermissions(userId, row)] : []
     const { dm_key: _, ...channel } = row
     return {
       ...channel,
@@ -118,12 +144,22 @@ export function createChat(db: Database, publish: (event: ClientDown, channelId?
       last_message_at: counts.last,
       pinned_count,
       muted: read?.muted ?? false,
+      starred: read?.starred ?? false,
+      notify_level: read?.notify_level ?? (read?.muted ? 'mute' : 'all'),
+      mention_count: read?.mention_count ?? 0,
+      last_message_preview: latestMsg ? (latestMsg.content.trim().replace(/\s+/g, ' ').slice(0, 80) || '[附件]') : null,
+      last_message_author: latestMsg ? (latestMsg.webhook_name ?? latestMsg.author_name) : null,
+      my_permissions,
     }
   }
 
   function notifyChannel(id: string) {
     const row = channelRow(id)
-    for (const idToNotify of memberIds(id)) direct(idToNotify, { type: 'channel.updated', channel: channelDto(row, idToNotify) })
+    for (const idToNotify of memberIds(id)) {
+      if (!permissions || permissions.has(idToNotify, row, 'view_channel')) {
+        direct(idToNotify, { type: 'channel.updated', channel: channelDto(row, idToNotify) })
+      }
+    }
   }
 
   function addMembers(id: string, ids: string[], when = Date.now()) {
@@ -158,6 +194,16 @@ export function createChat(db: Database, publish: (event: ClientDown, channelId?
       return db.select().from(channels).where(eq(channels.dm_key, key)).get()
         ?? createChannel(owner, { type: 'dm', name: '', dm_key: key }, [target])
     }, { behavior: 'immediate' })
+  }
+
+  function groupDm(owner: string, targetIds: string[], customName?: string) {
+    const distinct = [...new Set([owner, ...targetIds])]
+    if (distinct.length < 3) fail(400, 'INVALID_GROUP_DM', 'Group DM needs at least 3 members including yourself')
+    const found = db.select({ id: users.id, display_name: users.display_name }).from(users)
+      .where(and(inArray(users.id, distinct), eq(users.disabled, false))).all()
+    if (found.length !== distinct.length) fail(400, 'USER_NOT_FOUND', 'One or more members are unavailable')
+    const defaultName = found.slice(0, 4).map(u => u.display_name).join('、') + (found.length > 4 ? ` 等${found.length}人` : '')
+    return createChannel(owner, { type: 'private', name: (customName?.trim() || defaultName).slice(0, 100) }, targetIds)
   }
 
   function messageRow(id: string) {
@@ -273,6 +319,21 @@ export function createChat(db: Database, publish: (event: ClientDown, channelId?
 
   function send(user: User, channelId: string, input: SendMessageRequest, clientNonce?: string, botHops = 1) {
     const channel = access(channelId, user.id)
+    if (permissions) {
+      permissions.requirePerm(user.id, channel, 'send_messages', '你没有权限在此频道发送消息')
+      if (input.attachments?.length) permissions.requirePerm(user.id, channel, 'attach_files', '你没有权限在此频道上传附件')
+    }
+    if (channel.slow_mode_seconds > 0 && user.kind === 'human' && !user.is_admin && !permissions?.has(user.id, channel, 'manage_channel')) {
+      const latest = db.select({ created_at: messages.created_at }).from(messages)
+        .where(and(eq(messages.channel_id, channel.id), eq(messages.author_id, user.id)))
+        .orderBy(desc(messages.created_at)).limit(1).get()
+      if (latest) {
+        const waitMs = channel.slow_mode_seconds * 1000 - (Date.now() - latest.created_at)
+        if (waitMs > 0) fail(429, 'SLOW_MODE', `慢速模式已开启，请等待 ${Math.ceil(waitMs / 1000)} 秒后再发送`)
+      }
+    }
+    // Ensure a role-granted user has a channel_members row for read cursors & preferences.
+    if (!membership(channelId, user.id)) addMembers(channelId, [user.id])
     root(channelId, input.thread_root_id)
     const quote = input.reply_to_id ? messageInChannel(channelId, input.reply_to_id) : undefined
     if (input.board_status != null || input.assignee_bot_id != null) validateBoardStatus(channel, input.thread_root_id)
@@ -283,7 +344,9 @@ export function createChat(db: Database, publish: (event: ClientDown, channelId?
       assignee_bot_id: channel.type === 'board' && !input.thread_root_id ? (input.assignee_bot_id ?? null) : null,
       blocks_json: input.attachments?.map(attachment => ({ ...attachment, type: 'attachment' })),
     })
-    return { row, message: created(row, clientNonce) }
+    const message = created(row, clientNonce)
+    inbox?.recordForMessage(channel, row, user)
+    return { row, message }
   }
 
   function advanceRead(userId: string, channelId: string, messageId: string) {
@@ -302,7 +365,10 @@ export function createChat(db: Database, publish: (event: ClientDown, channelId?
   function read(userId: string, channelId: string, messageId: string) {
     const room = access(channelId, userId)
     messageInChannel(channelId, messageId)
+    if (!membership(channelId, userId)) addMembers(channelId, [userId])
     advanceRead(userId, channelId, messageId)
+    inbox?.clearChannelMentions(userId, channelId)
+    publish({ type: 'read.updated', channel_id: channelId, user_id: userId, last_read_message_id: messageId }, channelId)
     notifyViewer(room, userId)
   }
 
@@ -313,6 +379,7 @@ export function createChat(db: Database, publish: (event: ClientDown, channelId?
         const row = db.select({ id: messages.id }).from(messages).where(eq(messages.channel_id, room.id))
           .orderBy(desc(messages.id)).limit(1).get()
         if (row) advanceRead(userId, room.id, row.id)
+        inbox?.clearChannelMentions(userId, room.id)
       }
     })
     for (const room of rooms) notifyViewer(room, userId)
@@ -326,7 +393,7 @@ export function createChat(db: Database, publish: (event: ClientDown, channelId?
 
   return {
     workspaceRow, listWorkspaces, defaultWorkspaceId, createWorkspace, effectiveWorkDir,
-    membership, access, manageChannel, visible, memberIds, channelRow, channelDto, notifyChannel, addMembers, createChannel, dm,
+    membership, access, manageChannel, visible, memberIds, channelRow, channelDto, notifyChannel, addMembers, createChannel, dm, groupDm,
     messageRow, messageInChannel, dto, reactionSummary, root, listMessages, around, pinRows, refreshPins, addPin,
     insert, created, send, validateBoardStatus, read, readAll, notifyViewer, memberBots,
   }

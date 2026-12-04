@@ -8,9 +8,11 @@ import type { BotRow, ChannelRow, Database, MessageRow } from './db.js'
 import { fail } from './errors.js'
 import { estimateTokens } from './governance.js'
 import type { GovernanceService } from './governance.js'
+import type { InboxService } from './inbox.js'
 import type { LocalRunner } from './local-runner.js'
 import { buildMemoryContext } from './memory.js'
 import type { OpsLog } from './ops.js'
+import type { PermissionService } from './permissions.js'
 import { providerError, runProvider } from './providers.js'
 import type { PushService } from './push.js'
 import { writeSocket } from './realtime.js'
@@ -62,6 +64,8 @@ export function createEngine(
   opsLog?: OpsLog,
   governance?: GovernanceService,
   push?: PushService,
+  permissions?: PermissionService,
+  inbox?: InboxService,
 ) {
   let externalNotifier: ((message: Message) => void) | undefined
   const active = new Map<string, Run>()
@@ -69,6 +73,28 @@ export function createEngine(
   const queues = new Map<string, Run[]>()
   let closed = false
   const queueKey = (run: Run) => `${run.botId}/${run.request.scope_key}`
+
+  function publishChannelActivity(channelId: string) {
+    const botRows = new Map(
+      db.select({ id: users.id, name: users.display_name }).from(users).where(eq(users.kind, 'bot')).all().map(u => [u.id, u.name]),
+    )
+    const grouped = new Map<string, { bot_id: string; bot_name: string; triggered_by: string; queued: number }>()
+    for (const run of active.values()) {
+      if (run.channelId !== channelId) continue
+      const existing = grouped.get(run.botId)
+      if (!existing) {
+        grouped.set(run.botId, {
+          bot_id: run.botId,
+          bot_name: botRows.get(run.botId) ?? 'Bot',
+          triggered_by: run.request.sender.display_name,
+          queued: 0,
+        })
+      } else {
+        existing.queued += 1
+      }
+    }
+    realtime.publish({ type: 'channel.activity', channel_id: channelId, runs: [...grouped.values()] }, channelId)
+  }
 
   function persist(run: Run, status?: 'done' | 'aborted' | 'error', error?: string) {
     if (run.flush) clearTimeout(run.flush)
@@ -106,6 +132,7 @@ export function createEngine(
     const head = queue?.[0] === run
     if (queue) queue.splice(queue.indexOf(run), 1)
     if (queue && !queue.length) queues.delete(key)
+    publishChannelActivity(run.channelId)
     if (row) {
       const dto = chat.dto(row)
       realtime.publish({ type: 'message.updated', message: dto }, row.channel_id)
@@ -200,6 +227,8 @@ export function createEngine(
       if (saved) {
         const dto = chat.dto(saved)
         externalNotifier?.(dto)
+        const roomRow = db.select().from(channels).where(eq(channels.id, run.channelId)).get()
+        if (roomRow) inbox?.recordApproval(roomRow, saved.id, run.botId, prompt.title)
         if (push) {
           const humans = chat.memberIds(run.channelId).filter(uid => uid !== run.botId)
           push.notifyUsers(humans, {
@@ -394,12 +423,14 @@ export function createEngine(
     const queue = queues.get(key)
     if (queue) queue.push(run)
     else { queues.set(key, [run]); start(run) }
+    publishChannelActivity(room.id)
   }
 
   function trigger(source: MessageRow, selected?: ReadonlySet<string>, options?: { councilGroupId?: string }) {
     if (closed || source.bot_hop_count >= MAX_BOT_HOPS) return
     const room = chat.channelRow(source.channel_id)
     const sender = chat.dto(source).author
+    if (sender.kind === 'human' && permissions && !permissions.has(sender.id, room, 'trigger_bots')) return
     const mentions = new Set([...source.content.matchAll(/(?:^|\s)@([a-zA-Z0-9_-]{2,32})/g)].map(match => match[1].toLowerCase()))
 
     // If a human replies directly to an active streaming Bridge run (via quote-reply or while it has an unresolved interactive prompt),

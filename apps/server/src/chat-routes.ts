@@ -1,10 +1,11 @@
 import { and, eq, inArray, or, sql } from 'drizzle-orm'
 import {
-  addMembersSchema, channelCreateSchema, channelPatchSchema, channelPreferenceSchema, dmCreateSchema, messagePatchSchema,
+  addMembersSchema, channelCreateSchema, channelPatchSchema, channelPreferenceSchema, dmCreateSchema,
+  forwardMessageSchema, groupDmCreateSchema, messagePatchSchema,
   pageMessagesSchema, pinCreateSchema, reactionToggleSchema, readAckSchema, respondPromptSchema, sendMessageSchema,
   workspaceCreateSchema, workspacePatchSchema,
 } from '@chiorim/shared'
-import type { User } from '@chiorim/shared'
+import type { ForwardBlock, ReadReceipt, User } from '@chiorim/shared'
 import { botSessions, bots, channelMembers, channelPins, channels, messages, reactions, users, workspaces } from './db.js'
 import type { ChannelRow, MessageRow } from './db.js'
 import { body, fail, parse } from './errors.js'
@@ -13,14 +14,16 @@ import { registerCommands } from './commands.js'
 import type { App, Services } from './app.js'
 
 export function registerChat(app: App, services: Services) {
-  const { db, chat, realtime, engine, push, imBridge } = services
+  const { db, chat, realtime, engine, push, imBridge, permissions } = services
   registerDiscovery(app, services)
   registerCommands(app, services)
 
   function manageMessage(user: User, messageId: string) {
     const row = chat.messageRow(messageId)
-    chat.access(row.channel_id, user.id)
-    if (!user.is_admin && row.author_id !== user.id) fail(403, 'FORBIDDEN', 'Message author or administrator required')
+    const room = chat.access(row.channel_id, user.id)
+    if (!user.is_admin && row.author_id !== user.id && !permissions.has(user.id, room, 'manage_messages')) {
+      fail(403, 'FORBIDDEN', 'Message author or administrator required')
+    }
     return row
   }
 
@@ -104,13 +107,22 @@ export function registerChat(app: App, services: Services) {
     chat.notifyChannel(row.id)
     return c.json(chat.channelDto(row, id))
   })
+  app.post('/api/channels/group-dm', async c => {
+    const input = await body(c, groupDmCreateSchema)
+    const id = c.get('user').id
+    const row = chat.groupDm(id, input.member_ids, input.name)
+    chat.notifyChannel(row.id)
+    return c.json(chat.channelDto(row, id), 201)
+  })
   app.patch('/api/channels/:id', async c => {
-    const { pinned_message_id, ...patch } = await body(c, channelPatchSchema)
+    const { pinned_message_id, archived, ...patch } = await body(c, channelPatchSchema)
     const user = c.get('user')
     const room = chat.manageChannel(c.req.param('id'), user)
+    const nextPatch: Record<string, unknown> = { ...patch }
+    if (archived !== undefined) nextPatch.archived_at = archived ? Date.now() : null
     const updated = db.transaction(() => {
       if (patch.workspace_id) chat.workspaceRow(patch.workspace_id)
-      if (Object.keys(patch).length) db.update(channels).set(patch).where(eq(channels.id, room.id)).run()
+      if (Object.keys(nextPatch).length) db.update(channels).set(nextPatch).where(eq(channels.id, room.id)).run()
       if (pinned_message_id === null) {
         db.delete(channelPins).where(eq(channelPins.channel_id, room.id)).run()
         return chat.refreshPins(room.id)!
@@ -140,8 +152,27 @@ export function registerChat(app: App, services: Services) {
     const patch = await body(c, channelPreferenceSchema)
     const userId = c.get('user').id
     const room = chat.access(c.req.param('id'), userId)
-    db.update(channelMembers).set(patch).where(and(eq(channelMembers.channel_id, room.id), eq(channelMembers.user_id, userId))).run()
+    if (!chat.membership(room.id, userId)) chat.addMembers(room.id, [userId])
+    const dbPatch: Record<string, unknown> = {}
+    if (patch.starred !== undefined) dbPatch.starred = patch.starred
+    if (patch.notify_level !== undefined) {
+      dbPatch.notify_level = patch.notify_level
+      dbPatch.muted = patch.notify_level === 'mute'
+    } else if (patch.muted !== undefined) {
+      dbPatch.muted = patch.muted
+      dbPatch.notify_level = patch.muted ? 'mute' : 'all'
+    }
+    db.update(channelMembers).set(dbPatch).where(and(eq(channelMembers.channel_id, room.id), eq(channelMembers.user_id, userId))).run()
     return c.json(chat.notifyViewer(room, userId))
+  })
+  app.get('/api/channels/:id/reads', c => {
+    const room = chat.access(c.req.param('id'), c.get('user').id)
+    const rows = db.select({
+      user_id: channelMembers.user_id,
+      last_read_message_id: channelMembers.last_read_message_id,
+      last_read_at: channelMembers.last_read_at,
+    }).from(channelMembers).where(eq(channelMembers.channel_id, room.id)).all()
+    return c.json(rows satisfies ReadReceipt[])
   })
   app.post('/api/channels/read-all', c => {
     chat.readAll(c.get('user').id)
@@ -155,13 +186,20 @@ export function registerChat(app: App, services: Services) {
   app.post('/api/channels/:id/pins', async c => {
     const { message_id } = await body(c, pinCreateSchema)
     const user = c.get('user')
-    const room = chat.manageChannel(c.req.param('id'), user)
+    const room = chat.access(c.req.param('id'), user.id)
+    if (!user.is_admin && room.created_by !== user.id && !permissions.has(user.id, room, 'manage_messages')) {
+      fail(403, 'FORBIDDEN', 'Requires manage_messages permission to pin messages')
+    }
     const updated = db.transaction(() => chat.addPin(room.id, message_id, user.id))!
     chat.notifyChannel(room.id)
     return c.json(chat.channelDto(updated, user.id))
   })
   app.delete('/api/channels/:id/pins/:messageId', c => {
-    const room = chat.manageChannel(c.req.param('id'), c.get('user'))
+    const user = c.get('user')
+    const room = chat.access(c.req.param('id'), user.id)
+    if (!user.is_admin && room.created_by !== user.id && !permissions.has(user.id, room, 'manage_messages')) {
+      fail(403, 'FORBIDDEN', 'Requires manage_messages permission to unpin messages')
+    }
     db.transaction(() => {
       db.delete(channelPins).where(and(eq(channelPins.channel_id, room.id), eq(channelPins.message_id, c.req.param('messageId')))).run()
       chat.refreshPins(room.id)
@@ -289,11 +327,79 @@ export function registerChat(app: App, services: Services) {
     return c.json(engine.respond(c.get('user'), c.req.param('id'), input))
   })
 
+  app.post('/api/messages/forward', async c => {
+    const input = await body(c, forwardMessageSchema)
+    const user = c.get('user')
+    const target = chat.access(input.target_channel_id, user.id)
+    permissions.requirePerm(user.id, target, 'send_messages', '你没有权限在目标频道发送消息')
+    if (!chat.membership(target.id, user.id)) chat.addMembers(target.id, [user.id])
+
+    const sourceRows = input.message_ids.map(id => {
+      const row = chat.messageRow(id)
+      const srcRoom = chat.access(row.channel_id, user.id)
+      return { row, srcRoom, dto: chat.dto(row) }
+    }).sort((a, b) => a.row.id.localeCompare(b.row.id))
+
+    const createdMessages = []
+    if (input.mode === 'merged' || sourceRows.length > 1 && input.mode !== 'single') {
+      const firstRoomName = sourceRows[0].srcRoom.type === 'dm' ? '私聊' : `#${sourceRows[0].srcRoom.name}`
+      const block: ForwardBlock = {
+        type: 'forward',
+        title: `来自 ${firstRoomName} 的 ${sourceRows.length} 条聊天记录`,
+        items: sourceRows.map(({ row, srcRoom, dto }) => ({
+          message_id: row.id,
+          channel_id: srcRoom.id,
+          channel_name: srcRoom.type === 'dm' ? '私聊' : srcRoom.name,
+          author_name: dto.webhook_name ?? dto.author.display_name,
+          content: row.content.slice(0, 4000) || '[附件]',
+          created_at: row.created_at,
+        })),
+      }
+      const inserted = chat.insert({
+        channel_id: target.id,
+        author_id: user.id,
+        content: input.note?.trim() ?? '',
+        blocks_json: [block],
+      })
+      const msg = chat.created(inserted)
+      engine.trigger(inserted)
+      imBridge.onMessage(msg)
+      createdMessages.push(msg)
+    } else {
+      for (const { row, srcRoom, dto } of sourceRows) {
+        const block: ForwardBlock = {
+          type: 'forward',
+          title: `转发自 ${srcRoom.type === 'dm' ? '私聊' : '#' + srcRoom.name}`,
+          items: [{
+            message_id: row.id,
+            channel_id: srcRoom.id,
+            channel_name: srcRoom.type === 'dm' ? '私聊' : srcRoom.name,
+            author_name: dto.webhook_name ?? dto.author.display_name,
+            content: row.content.slice(0, 4000) || '[附件]',
+            created_at: row.created_at,
+          }],
+        }
+        const inserted = chat.insert({
+          channel_id: target.id,
+          author_id: user.id,
+          content: input.note?.trim() ?? '',
+          blocks_json: [block],
+        })
+        const msg = chat.created(inserted)
+        engine.trigger(inserted)
+        imBridge.onMessage(msg)
+        createdMessages.push(msg)
+      }
+    }
+    return c.json(createdMessages, 201)
+  })
+
   app.post('/api/messages/:id/reactions', async c => {
     const { emoji } = await body(c, reactionToggleSchema)
     const row = chat.messageRow(c.req.param('id'))
     const user_id = c.get('user').id
-    chat.access(row.channel_id, user_id)
+    const room = chat.access(row.channel_id, user_id)
+    permissions.requirePerm(user_id, room, 'add_reactions', '你没有权限在此频道添加表情回应')
     const summary = db.transaction(() => {
       const deleted = db.delete(reactions).where(and(eq(reactions.message_id, row.id), eq(reactions.user_id, user_id), eq(reactions.emoji, emoji))).run()
       if (!deleted.changes) db.insert(reactions).values({ message_id: row.id, user_id, emoji, created_at: Date.now() }).run()

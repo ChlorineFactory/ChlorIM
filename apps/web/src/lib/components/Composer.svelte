@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { ArrowUp, AtSign, Mic, MicOff, Paperclip, Quote, Sparkles, Terminal, X } from 'lucide-svelte'
+  import { ArrowUp, AtSign, Clock, Lock, Mic, MicOff, Paperclip, Quote, Sparkles, Terminal, X } from 'lucide-svelte'
   import { sendMessageSchema } from '@chiorim/shared'
   import type { Attachment as FileAttachment, Member } from '@chiorim/shared'
   import { errorText, transcribeAudio, upload } from '$lib/api'
@@ -20,9 +20,14 @@
   const draft = $derived(workspace.drafts.get(key) ?? empty)
   const reply = $derived(workspace.replyingTo[key] ?? null)
   const typers = $derived((workspace.typing[key] ?? []).map(id => workspace.directory[id]?.display_name).filter(Boolean))
+  const currentChannel = $derived(workspace.channels.find(c => c.id === channel))
+  const canSend = $derived(workspace.hasPerm('send_messages', currentChannel))
+  const canAttach = $derived(workspace.hasPerm('attach_files', currentChannel))
+  const isArchived = $derived(Boolean(currentChannel?.archived_at))
+  const slowModeSec = $derived(currentChannel?.slow_mode_seconds ?? 0)
 
-  let input: HTMLTextAreaElement
-  let picker: HTMLInputElement
+  let input = $state<HTMLTextAreaElement | undefined>(undefined)
+  let picker = $state<HTMLInputElement | undefined>(undefined)
   let caret = $state(0)
   let highlighted = $state(0)
   let focused = $state(false)
@@ -171,7 +176,7 @@
   }
 
   function updateText(text: string, position: number) {
-    workspace.drafts.set(key, { ...draft, text })
+    workspace.saveDraft(key, { ...draft, text })
     caret = position
     highlighted = 0
     dismissed = ''
@@ -185,15 +190,15 @@
     const inserted = '@' + member.username + ' '
     updateText(draft.text.slice(0, start) + inserted + draft.text.slice(end), start + inserted.length)
     await tick()
-    input.focus()
-    input.setSelectionRange(caret, caret)
+    input?.focus()
+    input?.setSelectionRange(caret, caret)
   }
 
   async function chooseSlash(item: SlashCommandItem) {
     updateText(item.insert, item.insert.length)
     await tick()
-    input.focus()
-    input.setSelectionRange(caret, caret)
+    input?.focus()
+    input?.setSelectionRange(caret, caret)
   }
 
   async function attach(list: File[]) {
@@ -230,7 +235,7 @@
     try {
       const textBackup = draft.text
       const pending = workspace.submit(channel, parsed.data)
-      workspace.drafts.delete(key)
+      workspace.clearDraft(key)
       workspace.setReply(channel, thread, null)
       caret = 0
       await pending
@@ -263,17 +268,17 @@
   }
 
   async function insertPrefix(symbol: '@' | '/') {
-    const position = input.selectionStart
+    const position = input?.selectionStart ?? draft.text.length
     const before = draft.text.slice(0, position)
     const insert = symbol === '/' ? (before ? before : '/') : (before && !/\s$/.test(before) ? ' @' : '@')
     if (symbol === '/') {
       updateText('/', 1)
     } else {
-      updateText(before + insert + draft.text.slice(input.selectionEnd), position + insert.length)
+      updateText(before + insert + draft.text.slice(input?.selectionEnd ?? position), position + insert.length)
     }
     await tick()
-    input.focus()
-    input.setSelectionRange(caret, caret)
+    input?.focus()
+    input?.setSelectionRange(caret, caret)
   }
 </script>
 
@@ -317,6 +322,12 @@
     </div>
   {/if}
 
+  {#if !canSend}
+    <div class="composer-locked" role="status">
+      <Lock size={15} />
+      <span>{isArchived ? '此频道已归档为只读状态，历史记录完整保留。' : '你没有权限在此频道发送消息。'}</span>
+    </div>
+  {:else}
   <form class="composer" class:drag onsubmit={(event) => { event.preventDefault(); void send() }}
     ondragover={(event) => { if (event.dataTransfer?.types.includes('Files')) { event.preventDefault(); drag = true } }}
     ondragleave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) drag = false }}
@@ -350,11 +361,11 @@
       <textarea bind:this={input} use:fit={draft.text} value={draft.text} {placeholder} aria-label={placeholder} maxlength={60000}
         rows="1"
         oninput={(event) => updateText(event.currentTarget.value, event.currentTarget.selectionStart)}
-        onfocus={() => { focused = true; caret = input.selectionStart }}
+        onfocus={() => { focused = true; caret = input?.selectionStart ?? 0 }}
         onblur={() => { focused = false }}
-        onclick={() => { caret = input.selectionStart }}
-        onselect={() => { caret = input.selectionStart }}
-        onkeyup={() => { caret = input.selectionStart }}
+        onclick={() => { caret = input?.selectionStart ?? 0 }}
+        onselect={() => { caret = input?.selectionStart ?? 0 }}
+        onkeyup={() => { caret = input?.selectionStart ?? 0 }}
         oncompositionstart={() => { composing = true }}
         oncompositionend={() => { composing = false }}
         onkeydown={keydown}
@@ -364,7 +375,9 @@
         }}></textarea>
     </div>
     <div class="composer-controls">
-      <button type="button" class="icon-button" title="附件" aria-label="添加附件" onclick={() => picker.click()}><Paperclip size={16} /></button>
+      {#if canAttach}
+        <button type="button" class="icon-button" title="附件" aria-label="添加附件" onclick={() => picker?.click()}><Paperclip size={16} /></button>
+      {/if}
       <button type="button" class="icon-button" title="@提及" aria-label="提及成员" onclick={() => void insertPrefix('@')}><AtSign size={16} /></button>
       <button type="button" class="icon-button" title="斜杠命令与 Skill" aria-label="斜杠命令" onclick={() => void insertPrefix('/')}><Terminal size={15} /></button>
       <button type="button" class="icon-button voice-btn" class:recording={recording} disabled={transcribing}
@@ -372,6 +385,9 @@
         aria-label="语音输入" onclick={() => void toggleVoice()}>
         {#if recording}<MicOff size={15} />{:else}<Mic size={15} />{/if}
       </button>
+      {#if slowModeSec > 0}
+        <span class="slow-mode-pill" title={`慢速模式：每 ${slowModeSec} 秒可发言 1 次`}><Clock size={11} /> {slowModeSec}s</span>
+      {/if}
       <button type="submit" class="send-button" title="发送" aria-label="发送消息"
         disabled={uploading > 0 || (!draft.text.trim() && !draft.attachments.length)}><ArrowUp size={16} strokeWidth={2.4} /></button>
     </div>
@@ -379,4 +395,5 @@
       void attach(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''
     }} />
   </form>
+  {/if}
 </div>

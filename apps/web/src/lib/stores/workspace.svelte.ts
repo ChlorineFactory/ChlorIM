@@ -5,19 +5,20 @@ import {
   okResponseSchema, sendMessageSchema, userSchema, workspaceListSchema,
 } from '@chiorim/shared'
 import type {
-  Attachment, BoardStatus, Bookmark, BridgeRuntime, Channel, ChannelFile, ClientDown, ClientUp,
-  Member, Message, RegisterRequest, SendMessageRequest, Skill, User, Workspace as FolderWorkspace,
+  Attachment, BoardStatus, Bookmark, BridgeRuntime, Channel, ChannelFile, ChannelPermission, ClientDown, ClientUp,
+  InboxItem, Member, Message, NotifyLevel, ReadReceipt, RegisterRequest, Role, SendMessageRequest, Skill, User, Workspace as FolderWorkspace,
 } from '@chiorim/shared'
 import {
-  addPin, api, ApiFailure, errorText, forkMessage, getSession, listBookmarks, listChannelFiles, listPins, listSkills,
+  addPin, api, ApiFailure, createGroupDm, errorText, forkMessage, getSession, listBookmarks, listChannelFiles,
+  listChannelReads, listInbox, listPins, listRoles, listSkills, markAllInboxRead, markInboxRead,
   messages, regenerateMessage, removeBookmark, removePin, runSlashCommand, saveBookmark,
-  sendMessage, toggleReaction,
+  sendMessage, toggleReaction, updateChannelPrefs,
 } from '$lib/api'
 
 export const scopeKey = (channel: string, thread?: string | null) => thread ? `${channel}/${thread}` : channel
 
-export type RightPanelMode = 'members' | 'thread' | 'pins' | 'files' | 'bookmarks' | 'code' | 'git' | 'terminal' | 'memory' | 'artifacts'
-export type SettingsTab = 'profile' | 'security' | 'appearance' | 'bots' | 'providers' | 'members' | 'bridge' | 'automations' | 'ops' | 'skills' | 'governance' | 'im_bridges'
+export type RightPanelMode = 'members' | 'thread' | 'pins' | 'files' | 'bookmarks' | 'code' | 'git' | 'terminal' | 'memory' | 'artifacts' | 'inbox'
+export type SettingsTab = 'profile' | 'security' | 'appearance' | 'bots' | 'providers' | 'members' | 'bridge' | 'automations' | 'ops' | 'skills' | 'governance' | 'im_bridges' | 'roles'
 
 type Feed = {
   rows: Message[]
@@ -67,6 +68,7 @@ export class Workspace {
   rightMode = $state<RightPanelMode>('members')
   connection = $state<'connecting' | 'connected' | 'reconnecting'>('connecting')
   theme = $state<'dark' | 'light'>('dark')
+  chatLayout = $state<'stream' | 'bubble'>('stream')
   desktopNotify = $state(false)
   soundNotify = $state(false)
   feeds = $state<Record<string, Feed>>({})
@@ -78,7 +80,7 @@ export class Workspace {
   highlightedId = $state<string | null>(null)
   unreadStartId = $state<Record<string, string | null>>({})
 
-  // Side drawer caches
+  // Side drawer caches & Phase A IM state
   pins = $state<Message[]>([])
   pinsLoading = $state(false)
   files = $state<ChannelFile[]>([])
@@ -88,6 +90,16 @@ export class Workspace {
   bookmarkIds = $derived(new Set(this.bookmarks.map(item => item.message.id)))
   activeArtifactId = $state<string | null>(null)
   skills = $state<Skill[]>([])
+  roles = $state<Role[]>([])
+  inbox = $state<InboxItem[]>([])
+  inboxLoading = $state(false)
+  unreadInboxCount = $derived(this.inbox.filter(i => !i.read_at).length)
+  reads = $state<Record<string, ReadReceipt[]>>({})
+  channelActivity = $state<Record<string, Array<{ bot_id: string; bot_name: string; triggered_by: string; queued: number }>>>({})
+  selecting = $state(false)
+  selectedIds = $state<string[]>([])
+  forwardIds = $state<string[] | null>(null)
+  recalledDraft = $state<{ channelId: string; threadId: string | null; text: string; at: number } | null>(null)
 
   // Global overlays
   settingsTab = $state<SettingsTab | null>(null)
@@ -244,13 +256,145 @@ export class Workspace {
     }).catch(error => this.report(error))
     void this.refreshBookmarks()
     void this.refreshSkills()
+    void this.refreshInbox()
+    void this.refreshRoles()
+    this.loadSavedDrafts()
+    if (typeof localStorage !== 'undefined') {
+      const savedLayout = localStorage.getItem('chiorim_layout')
+      if (savedLayout === 'bubble' || savedLayout === 'stream') this.chatLayout = savedLayout
+    }
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       void navigator.serviceWorker.register('/sw.js').catch(() => {})
     }
   }
 
+  setChatLayout(mode: 'stream' | 'bubble') {
+    this.chatLayout = mode
+    try { localStorage.setItem('chiorim_layout', mode) } catch { /* ignore */ }
+  }
+
+  private loadSavedDrafts() {
+    try {
+      const raw = localStorage.getItem('chiorim_drafts')
+      if (!raw) return
+      const parsed = JSON.parse(raw) as Record<string, string>
+      for (const [k, text] of Object.entries(parsed)) {
+        if (typeof text === 'string' && text.trim()) this.drafts.set(k, { text, attachments: [] })
+      }
+    } catch { /* ignore */ }
+  }
+
+  saveDraft(key: string, draft: { text: string; attachments: Attachment[] }) {
+    if (!draft.text && !draft.attachments.length) this.drafts.delete(key)
+    else this.drafts.set(key, draft)
+    this.persistDrafts()
+  }
+
+  clearDraft(key: string) {
+    this.drafts.delete(key)
+    this.persistDrafts()
+  }
+
+  private persistDrafts() {
+    try {
+      const plain: Record<string, string> = {}
+      for (const [k, v] of this.drafts.entries()) {
+        if (v.text.trim()) plain[k] = v.text.slice(0, 8000)
+      }
+      localStorage.setItem('chiorim_drafts', JSON.stringify(plain))
+    } catch { /* ignore */ }
+  }
+
+  hasPerm(perm: ChannelPermission, channel = this.active): boolean {
+    if (!channel || !this.user) return false
+    if (this.user.is_admin) {
+      if (channel.archived_at && ['send_messages', 'attach_files', 'add_reactions', 'trigger_bots'].includes(perm)) return false
+      return true
+    }
+    if (!channel.my_permissions?.length) return ['view_channel', 'send_messages', 'attach_files', 'add_reactions', 'trigger_bots', 'use_workbench'].includes(perm)
+    return channel.my_permissions.includes(perm)
+  }
+
+  memberRoleColor(userId: string): string | null {
+    const member = this.directory[userId]
+    const colored = member?.roles?.find(r => Boolean(r.color))
+    return colored?.color ?? null
+  }
+
   async refreshSkills() {
     try { this.skills = await listSkills() } catch { /* optional */ }
+  }
+
+  async refreshRoles() {
+    try { this.roles = await listRoles() } catch { /* optional */ }
+  }
+
+  async refreshInbox() {
+    this.inboxLoading = true
+    try { this.inbox = await listInbox() }
+    catch { /* optional */ }
+    finally { this.inboxLoading = false }
+  }
+
+  async markInboxItemRead(id: string) {
+    const updated = await markInboxRead(id)
+    this.inbox = this.inbox.map(item => item.id === id ? updated : item)
+  }
+
+  async markAllInboxItemsRead() {
+    await markAllInboxRead()
+    const now = Date.now()
+    this.inbox = this.inbox.map(item => item.read_at ? item : { ...item, read_at: now })
+    this.channels = this.channels.map(c => c.mention_count ? { ...c, mention_count: 0 } : c)
+  }
+
+  async loadReads(channelId: string) {
+    try { this.reads[channelId] = await listChannelReads(channelId) } catch { /* optional */ }
+  }
+
+  toggleSelectMode(initialId?: string) {
+    if (this.selecting && !initialId) {
+      this.selecting = false
+      this.selectedIds = []
+      return
+    }
+    this.selecting = true
+    if (initialId) {
+      this.selectedIds = this.selectedIds.includes(initialId) ? this.selectedIds : [...this.selectedIds, initialId]
+    }
+  }
+
+  toggleSelectMessage(id: string) {
+    this.selectedIds = this.selectedIds.includes(id)
+      ? this.selectedIds.filter(x => x !== id)
+      : [...this.selectedIds, id]
+  }
+
+  openForward(ids: string[]) {
+    if (!ids.length) return
+    this.forwardIds = ids
+  }
+
+  async toggleStar(channelId: string) {
+    const ch = this.channels.find(c => c.id === channelId)
+    if (!ch) return
+    const updated = await updateChannelPrefs(channelId, { starred: !ch.starred })
+    this.applyChannel(updated)
+    this.toast(updated.starred ? '已星标置顶频道' : '已取消星标', 'info')
+  }
+
+  async setNotifyLevel(channelId: string, level: NotifyLevel) {
+    const updated = await updateChannelPrefs(channelId, { notify_level: level })
+    this.applyChannel(updated)
+    const label = level === 'all' ? '全部消息提醒' : level === 'mentions' ? '仅 @提及提醒' : '彻底静音'
+    this.toast(`频道通知已设为「${label}」`, 'info')
+  }
+
+  async startGroupDm(memberIds: string[], name?: string) {
+    const channel = await createGroupDm(memberIds, name)
+    this.applyChannel(channel)
+    this.select(channel.id)
+    return channel
   }
 
   async logout() {
@@ -552,6 +696,28 @@ export class Workspace {
         return
       }
       case 'typing': this.receiveTyping(event); return
+      case 'read.updated': {
+        const list = this.reads[event.channel_id] ?? []
+        const exists = list.some(r => r.user_id === event.user_id)
+        const next = exists
+          ? list.map(r => r.user_id === event.user_id ? { ...r, last_read_message_id: event.last_read_message_id, last_read_at: Date.now() } : r)
+          : [...list, { user_id: event.user_id, last_read_message_id: event.last_read_message_id, last_read_at: Date.now() }]
+        this.reads[event.channel_id] = next
+        return
+      }
+      case 'inbox.created': {
+        this.inbox = [event.item, ...this.inbox.filter(i => i.id !== event.item.id)].slice(0, 80)
+        return
+      }
+      case 'roles.updated': {
+        void this.refreshRoles()
+        void this.syncLists()
+        return
+      }
+      case 'channel.activity': {
+        this.channelActivity[event.channel_id] = event.runs
+        return
+      }
       case 'error':
         if (event.client_nonce) this.failPending(event.client_nonce, errorOf(event))
         else this.toast(errorOf(event), 'error')
@@ -691,6 +857,8 @@ export class Workspace {
       }
     })
     void this.loadMembers(id)
+    void this.loadReads(id)
+    void this.refreshPins(id)
   }
 
   setChannel(channel: Channel) {
@@ -742,6 +910,7 @@ export class Workspace {
     if (mode === 'pins' && this.activeId) void this.refreshPins(this.activeId)
     if (mode === 'files' && this.activeId) void this.refreshFiles(this.activeId)
     if (mode === 'bookmarks') void this.refreshBookmarks()
+    if (mode === 'inbox') void this.refreshInbox()
   }
 
   openArtifact(artifactId?: string) {

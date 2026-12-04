@@ -12,6 +12,21 @@ export const localDriverSchema = z.enum(['claude-code', 'codex', 'antigravity'])
 export const bridgeDriverSchema = z.enum(['claude-code', 'codex', 'antigravity', 'custom'])
 export const permissionModeSchema = z.enum(['readonly', 'default', 'auto'])
 export const messageStatusSchema = z.enum(['queued', 'streaming', 'done', 'aborted', 'error'])
+export const notifyLevelSchema = z.enum(['all', 'mentions', 'mute'])
+export const ALL_CHANNEL_PERMISSIONS = [
+  'view_channel',
+  'send_messages',
+  'attach_files',
+  'add_reactions',
+  'mention_everyone',
+  'manage_messages',
+  'manage_channel',
+  'trigger_bots',
+  'use_workbench',
+  'git_write',
+  'use_terminal',
+] as const
+export const channelPermissionSchema = z.enum(ALL_CHANNEL_PERMISSIONS)
 export const idSchema = z.string().min(1).max(128)
 export const usernameSchema = z.string().min(2).max(32).regex(/^[a-z0-9_-]+$/)
 export const timestampSchema = z.number().int().nonnegative()
@@ -112,14 +127,40 @@ export const bridgeDeviceSchema = z.object({
 export const userSchema = z.object({
   id: idSchema, kind: userKindSchema, username: usernameSchema, display_name: displayNameSchema,
   avatar_url: avatarUrlSchema, bio: z.string(), is_admin: z.boolean(), disabled: z.boolean(),
-  presence_status: presenceStatusSchema, status_text: z.string(), created_at: timestampSchema,
+  presence_status: presenceStatusSchema, status_text: z.string(),
+  dnd_until: timestampSchema.nullable().optional().default(null),
+  created_at: timestampSchema,
 })
 export const senderSchema = userSchema.pick({ id: true, username: true, display_name: true })
 export const botSummarySchema = z.object({
   mode: botModeSchema, model: z.string().nullable(), driver_hint: driverSchema.nullable(),
   runtime_meta: runtimeSchema.nullable(),
 })
-export const memberSchema = userSchema.extend({ online: z.boolean(), bot: botSummarySchema.nullable() })
+export const roleSummarySchema = z.object({
+  id: idSchema,
+  name: displayNameSchema,
+  color: z.string().max(32).nullable(),
+  position: z.number().int(),
+})
+export const roleSchema = roleSummarySchema.extend({
+  is_default: z.boolean(),
+  permissions: z.array(channelPermissionSchema),
+  member_count: z.number().int().nonnegative().optional().default(0),
+  created_at: timestampSchema,
+})
+export const channelPermissionOverwriteSchema = z.object({
+  channel_id: idSchema,
+  target_type: z.enum(['role', 'user']),
+  target_id: idSchema,
+  allow: z.array(channelPermissionSchema),
+  deny: z.array(channelPermissionSchema),
+  updated_at: timestampSchema,
+})
+export const memberSchema = userSchema.extend({
+  online: z.boolean(),
+  bot: botSummarySchema.nullable(),
+  roles: z.array(roleSummarySchema).optional().default([]),
+})
 export const workspaceSchema = z.object({
   id: idSchema,
   name: displayNameSchema,
@@ -139,6 +180,14 @@ export const channelSchema = z.object({
   created_by: idSchema, created_at: timestampSchema, dm_peer: userSchema.nullable(),
   member_count: z.number().int().nonnegative(), unread_count: z.number().int().nonnegative(),
   last_message_at: timestampSchema.nullable(), muted: z.boolean(),
+  archived_at: timestampSchema.nullable().optional().default(null),
+  slow_mode_seconds: z.number().int().nonnegative().optional().default(0),
+  starred: z.boolean().optional().default(false),
+  notify_level: notifyLevelSchema.optional().default('all'),
+  mention_count: z.number().int().nonnegative().optional().default(0),
+  last_message_preview: z.string().nullable().optional().default(null),
+  last_message_author: z.string().nullable().optional().default(null),
+  my_permissions: z.array(channelPermissionSchema).optional().default([]),
 })
 export const attachmentSchema = z.object({
   url: z.string().regex(/^\/uploads\/[a-f0-9]{32}$/),
@@ -165,12 +214,44 @@ export const promptBlockSchema = z.object({
   resolved_label: z.string().max(400).optional(),
   resolved_by: z.string().max(100).optional(),
 })
+export const forwardItemSchema = z.object({
+  message_id: idSchema,
+  channel_id: idSchema,
+  channel_name: z.string(),
+  author_name: z.string(),
+  content: z.string(),
+  created_at: timestampSchema,
+})
+export const forwardBlockSchema = z.object({
+  type: z.literal('forward'),
+  title: z.string().max(200),
+  items: z.array(forwardItemSchema).min(1).max(50),
+})
 export const blockSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('thinking'), text: z.string() }),
   toolSchema.extend({ type: z.literal('tool_call') }),
   attachmentSchema.extend({ type: z.literal('attachment') }),
   promptBlockSchema.extend({ type: z.literal('prompt') }),
+  forwardBlockSchema,
 ])
+export const inboxItemSchema = z.object({
+  id: idSchema,
+  user_id: idSchema,
+  kind: z.enum(['mention', 'reply', 'thread', 'approval']),
+  channel_id: idSchema,
+  channel_name: z.string(),
+  message_id: idSchema,
+  actor_id: idSchema,
+  actor_name: z.string(),
+  excerpt: z.string(),
+  read_at: timestampSchema.nullable(),
+  created_at: timestampSchema,
+})
+export const readReceiptSchema = z.object({
+  user_id: idSchema,
+  last_read_message_id: idSchema.nullable(),
+  last_read_at: timestampSchema,
+})
 export const reactionSummarySchema = z.object({
   emoji: z.string().min(1).max(32),
   count: z.number().int().positive(),
@@ -402,6 +483,7 @@ export const localAgentStatusSchema = z.object({
 })
 export const inviteSchema = z.object({
   code: idSchema, created_by: idSchema, max_uses: z.number().int(), used_count: z.number().int(),
+  role_ids: z.array(idSchema).optional().default([]),
   expires_at: timestampSchema.nullable(), created_at: timestampSchema,
 })
 export const sessionInfoSchema = z.object({
@@ -477,3 +559,12 @@ export type SkillScope = z.infer<typeof skillScopeSchema>
 export type Skill = z.infer<typeof skillSchema>
 export type ImPlatform = z.infer<typeof imPlatformSchema>
 export type ImBridge = z.infer<typeof imBridgeSchema>
+export type NotifyLevel = z.infer<typeof notifyLevelSchema>
+export type ChannelPermission = z.infer<typeof channelPermissionSchema>
+export type RoleSummary = z.infer<typeof roleSummarySchema>
+export type Role = z.infer<typeof roleSchema>
+export type ChannelPermissionOverwrite = z.infer<typeof channelPermissionOverwriteSchema>
+export type ForwardItem = z.infer<typeof forwardItemSchema>
+export type ForwardBlock = z.infer<typeof forwardBlockSchema>
+export type InboxItem = z.infer<typeof inboxItemSchema>
+export type ReadReceipt = z.infer<typeof readReceiptSchema>

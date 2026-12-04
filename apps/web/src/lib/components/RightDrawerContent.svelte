@@ -8,6 +8,7 @@
   import ArtifactDrawer from './ArtifactDrawer.svelte'
   import CodeDrawer from './CodeDrawer.svelte'
   import GitDiffDrawer from './GitDiffDrawer.svelte'
+  import InboxDrawer from './InboxDrawer.svelte'
   import MemoryDrawer from './MemoryDrawer.svelte'
   import TerminalDrawer from './TerminalDrawer.svelte'
 
@@ -36,6 +37,8 @@
   <MemoryDrawer {workspace} {channel} />
 {:else if workspace.rightMode === 'artifacts'}
   <ArtifactDrawer {workspace} {channel} />
+{:else if workspace.rightMode === 'inbox'}
+  <InboxDrawer {workspace} />
 {:else}
 <div class="drawer-scroll">
   {#if workspace.rightMode === 'pins'}

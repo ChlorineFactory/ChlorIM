@@ -3,10 +3,11 @@ import { and, eq, inArray, isNotNull, or } from 'drizzle-orm'
 import { WebSocket } from 'ws'
 import type { BridgeDown, BridgeFsList, BridgeMetrics, BridgeRuntime, BridgeUp, ClientDown, Member } from '@chiorim/shared'
 import { publicUser } from './chat.js'
-import { bots, channelMembers, users } from './db.js'
+import { bots, channelMembers, channels, users } from './db.js'
 import type { Database } from './db.js'
 import { ApiFailure } from './errors.js'
 import type { LocalRunner } from './local-runner.js'
+import type { PermissionService } from './permissions.js'
 
 export type BridgeConnection = { ws: WebSocket; runtime?: BridgeRuntime }
 export type ClientConnection = { ws: WebSocket; userId: string; sessionId: string }
@@ -18,7 +19,7 @@ export function writeSocket(ws: WebSocket, data: ClientDown | BridgeDown) {
   return true
 }
 
-export function createRealtime(db: Database, localRunner?: LocalRunner) {
+export function createRealtime(db: Database, localRunner?: LocalRunner, permissions?: PermissionService) {
   const clients = new Set<ClientConnection>()
   const bridges = new Map<string, BridgeConnection>()
   const metricsMap = new Map<string, BridgeMetrics>()
@@ -48,10 +49,17 @@ export function createRealtime(db: Database, localRunner?: LocalRunner) {
   }>()
 
   function publish(event: ClientDown, channelId?: string, nonceOwner?: string) {
-    const audience = channelId ? new Set(db.select({ id: channelMembers.user_id }).from(channelMembers)
-      .where(eq(channelMembers.channel_id, channelId)).all().map(row => row.id)) : undefined
+    const room = channelId ? db.select().from(channels).where(eq(channels.id, channelId)).get() : undefined
+    const audience = channelId && !permissions
+      ? new Set(db.select({ id: channelMembers.user_id }).from(channelMembers)
+        .where(eq(channelMembers.channel_id, channelId)).all().map(row => row.id))
+      : undefined
     for (const client of clients) {
-      if (audience && !audience.has(client.userId)) continue
+      if (room && permissions) {
+        if (!permissions.has(client.userId, room, 'view_channel')) continue
+      } else if (audience && !audience.has(client.userId)) {
+        continue
+      }
       if (event.type === 'message.created' && event.client_nonce && client.userId !== nonceOwner) {
         writeSocket(client.ws, { type: event.type, message: event.message })
       } else {
@@ -97,19 +105,23 @@ export function createRealtime(db: Database, localRunner?: LocalRunner) {
 
   function members(ids?: string[]): Member[] {
     const connected = clientIds()
-    return db.select({ user: users, bot: bots }).from(users).leftJoin(bots, eq(users.id, bots.user_id))
+    const rows = db.select({ user: users, bot: bots }).from(users).leftJoin(bots, eq(users.id, bots.user_id))
       .where(and(ids === undefined ? undefined : inArray(users.id, ids),
-        or(eq(users.kind, 'human'), isNotNull(bots.user_id)))).orderBy(users.username).all().map(({ user, bot }) => {
-        const meta = user.disabled
-          ? undefined
-          : bot?.mode === 'local'
-            ? localRunner?.runtimeMeta(bot)
-            : (bridges.get(user.id)?.ws.readyState === WebSocket.OPEN ? bridges.get(user.id)?.runtime : undefined)
-        return {
-          ...publicUser(user), online: !user.disabled && (Boolean(meta) || connected.has(user.id) || Boolean(bot?.mode === 'provider' && bot.provider_id && bot.model)),
-          bot: bot ? { mode: bot.mode, model: bot.model, driver_hint: bot.driver_hint, runtime_meta: meta ?? null } : null,
-        }
-      })
+        or(eq(users.kind, 'human'), isNotNull(bots.user_id)))).orderBy(users.username).all()
+    const roleMap = permissions ? permissions.rolesMapForUsers(rows.map(r => r.user.id)) : new Map()
+    return rows.map(({ user, bot }) => {
+      const meta = user.disabled
+        ? undefined
+        : bot?.mode === 'local'
+          ? localRunner?.runtimeMeta(bot)
+          : (bridges.get(user.id)?.ws.readyState === WebSocket.OPEN ? bridges.get(user.id)?.runtime : undefined)
+      return {
+        ...publicUser(user),
+        online: !user.disabled && (Boolean(meta) || connected.has(user.id) || Boolean(bot?.mode === 'provider' && bot.provider_id && bot.model)),
+        bot: bot ? { mode: bot.mode, model: bot.model, driver_hint: bot.driver_hint, runtime_meta: meta ?? null } : null,
+        roles: roleMap.get(user.id) ?? [],
+      }
+    })
   }
 
   function memberUpdated(id: string) {

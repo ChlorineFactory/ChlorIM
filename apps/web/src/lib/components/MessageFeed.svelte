@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
-  import { ArrowDown, ArrowUp, Clock3, MessageSquareText, Sparkles, X } from 'lucide-svelte'
+  import { ArrowDown, ArrowUp, Clock3, Forward, MessageSquareText, Sparkles, X } from 'lucide-svelte'
   import type { Attachment, Channel } from '@chiorim/shared'
   import { dayKey, formatDay, formatTime } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
@@ -48,10 +48,34 @@
   const root = $derived(thread ? workspace.findMessage(thread) : undefined)
   const title = $derived(channel.type === 'dm' ? channel.dm_peer?.display_name ?? '私聊' : channel.name)
   const unreadMarker = $derived(!thread ? workspace.unreadStartId[channel.id] : null)
+  const unreadCountAbove = $derived(!thread && unreadMarker ? rows.filter(r => r.id >= unreadMarker && r.author_id !== workspace.user?.id).length : 0)
   let viewport: HTMLDivElement
   let content: HTMLDivElement
   let atBottom = $state(true)
+  let unseenBelow = $state(0)
+  let lastSeenCount = $state(0)
   let loadingOlder = false
+
+  function jumpUnread() {
+    if (!unreadMarker || !viewport) return
+    const el = viewport.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(unreadMarker)}"]`)
+    if (el) {
+      atBottom = false
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+  }
+
+  function summarizeSelected() {
+    const picked = rows.filter(r => workspace.selectedIds.includes(r.id))
+    if (!picked.length) return
+    const digest = picked.map(r => `[${r.webhook_name ?? r.author.display_name}]: ${r.content.slice(0, 600)}`).join('\n')
+    const bot = workspace.roomMembers.find(m => m.kind === 'bot' && !m.disabled)
+    const prefix = bot ? `@${bot.username} 请帮我总结以下 ${picked.length} 条聊天记录并提炼待办：\n\n` : `请总结以下 ${picked.length} 条记录：\n\n`
+    workspace.saveDraft(channel.id, { text: prefix + digest, attachments: [] })
+    workspace.selecting = false
+    workspace.selectedIds = []
+    workspace.toast('已将选中消息填入输入框，可直接发给 Bot 总结', 'success')
+  }
 
   const markRead = () => {
     if (!thread && workspace.threadId && window.matchMedia('(max-width: 950px)').matches) return
@@ -63,6 +87,8 @@
     if (!viewport) return
     viewport.scrollTop = viewport.scrollHeight
     atBottom = true
+    unseenBelow = 0
+    lastSeenCount = rows.length
     markRead()
   }
 
@@ -98,7 +124,14 @@
     const latest = rows.at(-1)?.id
     const mainVisible = thread || !workspace.threadId || !window.matchMedia('(max-width: 950px)').matches
     if (mainVisible && (count || latest || root?.id)) untrack(() => {
-      if (atBottom && !loadingOlder && !workspace.highlightedId) void tick().then(bottom)
+      if (atBottom && !loadingOlder && !workspace.highlightedId) {
+        lastSeenCount = rows.length
+        unseenBelow = 0
+        void tick().then(bottom)
+      } else if (!atBottom && rows.length > lastSeenCount) {
+        unseenBelow += rows.length - lastSeenCount
+        lastSeenCount = rows.length
+      }
     })
   })
 
@@ -134,7 +167,12 @@
   }
 </script>
 
-<div class="feed-shell">
+<div class="feed-shell" class:bubble-mode={workspace.chatLayout === 'bubble'}>
+  {#if unreadCountAbove >= 4 && atBottom}
+    <button type="button" class="jump-unread-pill" onclick={jumpUnread}>
+      <ArrowUp size={13} /> {unreadCountAbove} 条未读消息
+    </button>
+  {/if}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scroll region is keyboard focusable) -->
   <div class="message-viewport" bind:this={viewport} onscroll={scroll} role="region" aria-label={thread ? 'Thread 回复' : '频道消息'} tabindex="0">
     <div class="message-flow" class:has-top-anchor={Boolean(thread)} bind:this={content}>
@@ -226,6 +264,20 @@
     </div>
   </div>
   {#if !atBottom}
-    <button type="button" class="jump-bottom button" onclick={bottom}><ArrowDown size={14} /> 跳到最新</button>
+    <button type="button" class="jump-bottom button" onclick={bottom}>
+      <ArrowDown size={14} /> {unseenBelow > 0 ? `${unseenBelow} 条新消息` : '跳到最新'}
+    </button>
+  {/if}
+  {#if workspace.selecting && !thread}
+    <div class="multiselect-bar">
+      <span>已选 <strong>{workspace.selectedIds.length}</strong> 条消息</span>
+      <div class="row-actions">
+        <button type="button" class="button primary compact" disabled={!workspace.selectedIds.length}
+          onclick={() => workspace.openForward(workspace.selectedIds)}><Forward size={13} /> 合并 / 逐条转发</button>
+        <button type="button" class="button quiet compact" disabled={!workspace.selectedIds.length}
+          onclick={summarizeSelected}><Sparkles size={13} /> 发给 Bot 总结</button>
+        <button type="button" class="button quiet compact" onclick={() => workspace.toggleSelectMode()}>取消</button>
+      </div>
+    </div>
   {/if}
 </div>

@@ -19,12 +19,16 @@ import { createGovernance, registerGovernance } from './governance.js'
 import type { GovernanceService } from './governance.js'
 import { createImBridgeService, registerImBridges } from './im-bridge.js'
 import type { ImBridgeService } from './im-bridge.js'
+import { createInboxService, registerInbox } from './inbox.js'
+import type { InboxService } from './inbox.js'
 import { createLocalRunner } from './local-runner.js'
 import type { LocalAgentOptions, LocalRunner } from './local-runner.js'
 import { registerManagement } from './management.js'
 import { registerMemories } from './memory.js'
 import { createOpsLog, registerOps } from './ops.js'
 import type { OpsLog } from './ops.js'
+import { createPermissionService, registerPermissions } from './permissions.js'
+import type { PermissionService } from './permissions.js'
 import { createPushService, registerPush } from './push.js'
 import type { PushService } from './push.js'
 import { createRealtime } from './realtime.js'
@@ -61,6 +65,8 @@ export type Services = OpenDatabase & {
   governance: GovernanceService
   push: PushService
   imBridge: ImBridgeService
+  permissions: PermissionService
+  inbox: InboxService
   secret: ReturnType<typeof createSecretBox>
   dataDir: string
   secureCookies: boolean
@@ -79,16 +85,18 @@ function createServices(options: ServerOptions): Services {
   const { db, sqlite } = openDatabase(options.database ?? resolve(dataDir, 'chiorim.db'))
   const localRunner = createLocalRunner(options.localAgent)
   const opsLog = createOpsLog()
-  const realtime = createRealtime(db, localRunner)
+  const permissions = createPermissionService(db)
+  const realtime = createRealtime(db, localRunner, permissions)
+  const inbox = createInboxService(db, realtime, permissions)
   const governance = createGovernance(db)
   const push = createPushService(db, dataDir, realtime, opsLog)
-  const chat = createChat(db, realtime.publish, realtime.direct)
-  const engine = createEngine(db, chat, realtime, secret, dataDir, localRunner, opsLog, governance, push)
+  const chat = createChat(db, realtime.publish, realtime.direct, permissions, inbox)
+  const engine = createEngine(db, chat, realtime, secret, dataDir, localRunner, opsLog, governance, push, permissions, inbox)
   const automation = createAutomationService({ db, chat, engine, opsLog })
   const imBridge = createImBridgeService({ db, chat, engine, secret, opsLog })
   engine.setExternalNotifier(msg => imBridge.onMessage(msg))
   return {
-    db, sqlite, realtime, chat, engine, localRunner, opsLog, automation, governance, push, imBridge,
+    db, sqlite, realtime, chat, engine, localRunner, opsLog, automation, governance, push, imBridge, permissions, inbox,
     secret, dataDir, limits: createRateLimits(options.rateLimit ?? true), secureCookies: options.secureCookies ?? false,
     bridgePublicUrl: options.bridgePublicUrl,
   }
@@ -223,6 +231,8 @@ export function createApp(options: ServerOptions = {}): ChiorApp {
   registerGovernance(app, services)
   registerPush(app, services)
   registerImBridges(app, services)
+  registerPermissions(app, services)
+  registerInbox(app, services)
   services.automation.registerRoutes(app)
   registerWebhooks(app, services)
   registerUploads(app, services.dataDir, uploadLimit, publicUploads)

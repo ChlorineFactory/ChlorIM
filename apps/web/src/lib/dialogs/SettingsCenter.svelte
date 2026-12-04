@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
-    Activity, Bot, Clock, Coins, KeyRound, LogOut, Palette, Server, Share2, Shield, Sparkles, Terminal, UserRound, X,
+    Activity, Bot, Clock, Coins, KeyRound, LogOut, Palette, Server, Share2, Shield, ShieldCheck, Sparkles, Terminal, UserRound, X,
   } from 'lucide-svelte'
   import type { SettingsTab, Workspace } from '$lib/stores/workspace.svelte'
   import Profile from './Profile.svelte'
@@ -16,6 +16,7 @@
   import Skills from './Skills.svelte'
   import Governance from './Governance.svelte'
   import ImBridges from './ImBridges.svelte'
+  import Roles from './Roles.svelte'
 
   let { workspace, close }: { workspace: Workspace; close: () => void } = $props()
   let dialog: HTMLDialogElement
@@ -84,6 +85,9 @@
           <Coins size={15} /> 用量与权限策略
         </button>
         {#if isAdmin}
+          <button type="button" class:active={active === 'roles'} onclick={() => pick('roles')}>
+            <ShieldCheck size={15} /> 角色与频道权限
+          </button>
           <button type="button" class:active={active === 'im_bridges'} onclick={() => pick('im_bridges')}>
             <Share2 size={15} /> 外部 IM 桥接
           </button>
@@ -117,6 +121,7 @@
             : active === 'automations' ? '自动化与定时任务'
             : active === 'skills' ? 'Skill 与提示词模板库'
             : active === 'governance' ? 'Token 账单与权限策略'
+            : active === 'roles' ? '角色与频道权限（Discord 模式）'
             : active === 'im_bridges' ? '外部 IM 双向桥接'
             : active === 'ops' ? '运维监控与备份'
             : active === 'members' ? '成员与邀请码'
@@ -142,6 +147,8 @@
           <Skills {workspace} />
         {:else if active === 'governance'}
           <Governance {workspace} />
+        {:else if active === 'roles' && isAdmin}
+          <Roles {workspace} />
         {:else if active === 'im_bridges' && isAdmin}
           <ImBridges {workspace} />
         {:else if active === 'ops' && isAdmin}

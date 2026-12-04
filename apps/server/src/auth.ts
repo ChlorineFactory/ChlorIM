@@ -17,7 +17,7 @@ export const adminOnly = (user: { is_admin: boolean }) => {
   if (!user.is_admin) fail(403, 'FORBIDDEN', 'Administrator access required')
 }
 
-export function registerAuth(app: App, { db, chat, realtime, engine, secureCookies, limits }: Services, optionalUser: (c: Context) => ReturnType<typeof publicUser> | null) {
+export function registerAuth(app: App, { db, chat, realtime, engine, secureCookies, limits, permissions }: Services, optionalUser: (c: Context) => ReturnType<typeof publicUser> | null) {
   const initialized = () => Boolean(db.select({ id: users.id }).from(users).where(eq(users.kind, 'human')).get())
   const cookieOptions = { httpOnly: true, sameSite: 'Lax' as const, path: '/', secure: secureCookies }
 
@@ -83,6 +83,9 @@ export function registerAuth(app: App, { db, chat, realtime, engine, secureCooki
       } else {
         for (const channel of db.select().from(channels).where(inArray(channels.type, ['public', 'board'])).all()) {
           chat.addMembers(channel.id, [row.id], now)
+        }
+        if (invite?.role_ids_json?.length) {
+          permissions.assignRoles(row.id, invite.role_ids_json)
         }
       }
       return row
@@ -209,15 +212,16 @@ export function registerAuth(app: App, { db, chat, realtime, engine, secureCooki
   })
   app.get('/api/invites', c => {
     adminOnly(c.get('user'))
-    return c.json(db.select().from(invites).orderBy(invites.created_at).all())
+    return c.json(db.select().from(invites).orderBy(invites.created_at).all().map(({ role_ids_json, ...row }) => ({ ...row, role_ids: role_ids_json ?? [] })))
   })
   app.post('/api/invites', async c => {
-    const input = await body(c, inviteCreateSchema)
+    const { role_ids, ...input } = await body(c, inviteCreateSchema)
     adminOnly(c.get('user'))
     if (input.expires_at !== null && input.expires_at <= Date.now()) fail(400, 'INVALID_EXPIRY', 'Invite expiry must be in the future')
-    return c.json(db.insert(invites).values({
-      ...input, code: randomHex(16), created_by: c.get('user').id, created_at: Date.now(),
-    }).returning().get(), 201)
+    const row = db.insert(invites).values({
+      ...input, role_ids_json: role_ids ?? [], code: randomHex(16), created_by: c.get('user').id, created_at: Date.now(),
+    }).returning().get()
+    return c.json({ ...row, role_ids: row.role_ids_json ?? [] }, 201)
   })
   app.delete('/api/invites/:code', c => {
     adminOnly(c.get('user'))

@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
-  import { ArrowUp, ChevronRight, Copy, Folder, FolderOpen, LogOut, Plus, Sparkles, Trash2, UserMinus, Users, Webhook as WebhookIcon } from 'lucide-svelte'
+  import { Archive, ArrowUp, ChevronRight, Copy, Folder, FolderOpen, LogOut, Plus, Shield, Sparkles, Trash2, UserMinus, Users, Webhook as WebhookIcon } from 'lucide-svelte'
   import { addMembersSchema, channelCreateSchema, channelPatchSchema, channelSchema, okResponseSchema } from '@chiorim/shared'
   import type { BridgeFsList, Channel, CreateChannelRequest, CreatedWebhook, Webhook } from '@chiorim/shared'
   import { api, copyText, createWebhook, deleteWebhook, errorText, listBridgeFs, listHostFs, listWebhooks, remove } from '$lib/api'
   import Avatar from '$lib/components/Avatar.svelte'
+  import ChannelPermissions from './ChannelPermissions.svelte'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
   let { workspace, room, defaultWorkspaceId, close }: {
@@ -14,14 +15,16 @@
     close: () => void
   } = $props()
 
-  const canManage = $derived(!room || workspace.user?.is_admin || workspace.user?.id === room.created_by)
-  let tab = $state<'general' | 'members' | 'webhooks'>('general')
+  const canManage = $derived(!room || workspace.user?.is_admin || workspace.user?.id === room.created_by || workspace.hasPerm('manage_channel', room))
+  let tab = $state<'general' | 'members' | 'permissions' | 'webhooks'>('general')
   let type = $state<CreateChannelRequest['type']>('public')
   let workspaceId = $state(untrack(() => room?.workspace_id ?? defaultWorkspaceId ?? workspace.active?.workspace_id ?? workspace.workspaces[0]?.id ?? ''))
   let name = $state(untrack(() => room?.name ?? ''))
   let topic = $state(untrack(() => room?.topic ?? ''))
   let workDir = $state(untrack(() => room?.work_dir ?? ''))
   let systemContext = $state(untrack(() => room?.system_context ?? ''))
+  let slowModeSeconds = $state<number>(untrack(() => room?.slow_mode_seconds ?? 0))
+  let archived = $state<boolean>(untrack(() => Boolean(room?.archived_at)))
   let selected = $state<string[]>([])
   let addId = $state('')
   let webhooks = $state<Webhook[]>([])
@@ -105,6 +108,8 @@
             name, topic, system_context: systemContext,
             workspace_id: workspaceId || null,
             work_dir: workDir.trim() || null,
+            slow_mode_seconds: slowModeSeconds,
+            archived,
           }))
         : await api('/channels', channelSchema, 'POST', channelCreateSchema.parse({
           type, name, topic, system_context: systemContext,
@@ -214,6 +219,7 @@
     <button type="button" class:active={tab === 'general'} onclick={() => { tab = 'general' }}>基本与目录</button>
     <button type="button" class:active={tab === 'members'} onclick={() => { tab = 'members' }}><Users size={14} /> 成员 ({workspace.roomMembers.length})</button>
     {#if canManage}
+      <button type="button" class:active={tab === 'permissions'} onclick={() => { tab = 'permissions' }}><Shield size={14} /> 权限</button>
       <button type="button" class:active={tab === 'webhooks'} onclick={() => { tab = 'webhooks' }}><WebhookIcon size={14} /> Webhooks ({webhooks.length})</button>
     {/if}
   </div>
@@ -305,6 +311,25 @@
         placeholder="技术栈、目录规范或约束，频道内所有 Agent 自动继承。"></textarea>
     </label>
 
+    {#if room && canManage}
+      <div class="form-row two">
+        <label>慢速模式（发言间隔）
+          <select bind:value={slowModeSeconds}>
+            <option value={0}>关闭</option>
+            <option value={5}>5 秒</option>
+            <option value={15}>15 秒</option>
+            <option value={30}>30 秒</option>
+            <option value={60}>1 分钟</option>
+            <option value={300}>5 分钟</option>
+          </select>
+        </label>
+        <label class="toggle-row" style="align-self: end; padding: 7px 10px;">
+          <span class="toggle-label"><Archive size={14} /> <strong>归档为只读频道</strong></span>
+          <input type="checkbox" bind:checked={archived} />
+        </label>
+      </div>
+    {/if}
+
     {#if !room && type === 'private'}
       <fieldset class="choice-list"><legend>初始成员</legend>
         {#each available as member (member.id)}
@@ -335,6 +360,8 @@
       {/if}
     </div>
   </form>
+{:else if tab === 'permissions' && room && canManage}
+  <ChannelPermissions {workspace} channel={room} />
 {:else if tab === 'members' && room}
   <div class="settings-section-stack">
     {#if canManage}

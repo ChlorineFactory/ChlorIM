@@ -1,13 +1,13 @@
 import { z } from 'zod'
 import {
   attachmentSchema, automationRunSchema, automationSchema, avatarUrlSchema, boardStatusSchema, bookmarkSchema, botModeSchema, botSchema,
-  bridgeDeviceSchema, bridgeFsListSchema, channelFileSchema, channelSchema, codeFileResponseSchema, codeTreeResponseSchema,
-  displayNameSchema, driverSchema, gitCommitResponseSchema, gitDiffResponseSchema, gitStatusResponseSchema,
-  idSchema, imBridgeSchema, imPlatformSchema, inviteSchema,
-  localAgentStatusSchema, memberSchema, memorySchema, messageSchema, opsLogEntrySchema, opsOverviewSchema,
+  bridgeDeviceSchema, bridgeFsListSchema, channelFileSchema, channelPermissionOverwriteSchema, channelPermissionSchema, channelSchema,
+  codeFileResponseSchema, codeTreeResponseSchema, displayNameSchema, driverSchema, gitCommitResponseSchema, gitDiffResponseSchema,
+  gitStatusResponseSchema, idSchema, imBridgeSchema, imPlatformSchema, inboxItemSchema, inviteSchema,
+  localAgentStatusSchema, memberSchema, memorySchema, messageSchema, notifyLevelSchema, opsLogEntrySchema, opsOverviewSchema,
   permissionModeSchema, policyActionSchema, policyRuleSchema, presenceStatusSchema, providerSchema, providerTypeSchema,
-  pushSubscriptionInfoSchema, reactionSummarySchema, searchHitSchema, sessionInfoSchema, skillSchema, skillScopeSchema,
-  systemVersionSchema, timestampSchema, triggerPolicySchema, usageSummarySchema,
+  pushSubscriptionInfoSchema, reactionSummarySchema, readReceiptSchema, roleSchema, searchHitSchema, sessionInfoSchema, skillSchema,
+  skillScopeSchema, systemVersionSchema, timestampSchema, triggerPolicySchema, usageSummarySchema,
   usernameSchema, userSchema, webhookSchema, workDirSchema, workspaceSchema,
 } from './domain.js'
 
@@ -34,6 +34,7 @@ export const profilePatchSchema = z.object({
 export const inviteCreateSchema = z.object({
   max_uses: z.number().int().min(1).max(1000).default(1),
   expires_at: timestampSchema.nullable().default(null),
+  role_ids: z.array(idSchema).max(20).optional().default([]),
 })
 export const workspaceCreateSchema = z.object({
   name: displayNameSchema,
@@ -54,9 +55,18 @@ export const channelCreateSchema = z.object({
 export const channelPatchSchema = z.object({
   name: channelName, topic, system_context: systemContext,
   workspace_id: idSchema.nullable(), work_dir: workDirSchema, pinned_message_id: idSchema.nullable(),
+  archived: z.boolean(), slow_mode_seconds: z.number().int().min(0).max(3600),
 }).partial()
-export const channelPreferenceSchema = z.object({ muted: z.boolean() })
+export const channelPreferenceSchema = z.object({
+  muted: z.boolean().optional(),
+  starred: z.boolean().optional(),
+  notify_level: notifyLevelSchema.optional(),
+}).refine(v => v.muted !== undefined || v.starred !== undefined || v.notify_level !== undefined, 'Provide muted, starred, or notify_level')
 export const dmCreateSchema = z.object({ target_user_id: idSchema })
+export const groupDmCreateSchema = z.object({
+  member_ids: members.min(2).max(20),
+  name: z.string().trim().max(100).optional(),
+})
 export const addMembersSchema = z.union([
   z.object({ user_id: idSchema }).transform(value => [value.user_id]),
   z.object({ member_ids: members.min(1) }).transform(value => value.member_ids),
@@ -288,12 +298,35 @@ export const imBridgePatchSchema = z.object({
 })
 export const imBridgeListSchema = z.array(imBridgeSchema)
 export const transcribeResponseSchema = z.object({ text: z.string() })
+export const roleCreateSchema = z.object({
+  name: displayNameSchema,
+  color: z.string().trim().max(32).nullable().optional().default(null),
+  position: z.number().int().min(0).max(1000).optional().default(10),
+  permissions: z.array(channelPermissionSchema).max(32).default([]),
+})
+export const rolePatchSchema = roleCreateSchema.partial()
+export const roleListSchema = z.array(roleSchema)
+export const userRolesPutSchema = z.object({ role_ids: z.array(idSchema).max(30) })
+export const channelPermissionOverwritePutSchema = z.object({
+  allow: z.array(channelPermissionSchema).max(32).default([]),
+  deny: z.array(channelPermissionSchema).max(32).default([]),
+})
+export const channelPermissionOverwriteListSchema = z.array(channelPermissionOverwriteSchema)
+export const inboxItemListSchema = z.array(inboxItemSchema)
+export const readReceiptListSchema = z.array(readReceiptSchema)
+export const forwardMessageSchema = z.object({
+  message_ids: z.array(idSchema).min(1).max(50),
+  target_channel_id: idSchema,
+  mode: z.enum(['single', 'merged']).default('single'),
+  note: z.string().trim().max(2000).optional(),
+})
 export {
   bridgeFsListSchema, localAgentStatusSchema,
   codeTreeResponseSchema, codeFileResponseSchema,
   gitStatusResponseSchema, gitDiffResponseSchema, gitCommitResponseSchema,
   memorySchema, automationSchema, automationRunSchema, opsOverviewSchema, systemVersionSchema,
   usageSummarySchema, policyRuleSchema, skillSchema, imBridgeSchema,
+  roleSchema, channelPermissionOverwriteSchema, inboxItemSchema, readReceiptSchema,
 }
 
 export const apiErrorSchema = z.object({

@@ -1,7 +1,7 @@
 <script lang="ts">
   import {
-    BellOff, Bookmark, CheckCheck, ChevronDown, ChevronRight, Copy, Folder, FolderOpen,
-    FolderPlus, Plus, Search, Settings, Settings2, X,
+    Archive, BellOff, Bookmark, CheckCheck, ChevronDown, ChevronRight, Copy, Folder, FolderOpen,
+    FolderPlus, Inbox, Plus, Search, Settings, Settings2, Star, UsersRound, X,
   } from 'lucide-svelte'
   import { profilePatchSchema, userSchema } from '@chiorim/shared'
   import type { Channel, PresenceStatus, Workspace as FolderGroup } from '@chiorim/shared'
@@ -12,7 +12,7 @@
   import RoomIcon from './RoomIcon.svelte'
   import Avatar from './Avatar.svelte'
 
-  let { workspace, open, close, openNewFolder, openEditFolder, openNewChannel, openDmPicker }: {
+  let { workspace, open, close, openNewFolder, openEditFolder, openNewChannel, openDmPicker, openGroupDmPicker }: {
     workspace: Workspace
     open: boolean
     close: () => void
@@ -20,15 +20,19 @@
     openEditFolder: (folder: FolderGroup) => void
     openNewChannel: (folderId?: string) => void
     openDmPicker: () => void
+    openGroupDmPicker: () => void
   } = $props()
 
   let collapsed = $state<Record<string, boolean>>({})
   let dmOpen = $state(true)
+  let archivedOpen = $state(false)
   let statusMenu = $state(false)
   let statusDraft = $state('')
   let savingStatus = $state(false)
 
   const knownFolderIds = $derived(new Set(workspace.workspaces.map(item => item.id)))
+  const starredRooms = $derived(workspace.channels.filter(room => room.starred && !room.archived_at))
+  const archivedRooms = $derived(workspace.channels.filter(room => Boolean(room.archived_at) && room.type !== 'dm'))
   const dms = $derived(workspace.channels.filter(room => room.type === 'dm')
     .sort((a, b) => (b.last_message_at ?? b.created_at) - (a.last_message_at ?? a.created_at)))
   const dmPeerIds = $derived(new Set(dms.map(room => room.dm_peer?.id).filter((id): id is string => Boolean(id))))
@@ -36,9 +40,13 @@
   const hasBoundFolder = $derived(workspace.workspaces.some(group => Boolean(group.work_dir)))
   const dmUnreadTotal = $derived(dms.reduce((sum, room) => sum + (room.muted ? 0 : room.unread_count), 0))
 
+  function hasDraft(channelId: string) {
+    return Boolean(workspace.drafts.get(channelId)?.text.trim())
+  }
+
   function roomsFor(folder: FolderGroup, index: number) {
     return workspace.channels.filter(room => {
-      if (room.type === 'dm') return false
+      if (room.type === 'dm' || room.archived_at) return false
       if (room.workspace_id === folder.id) return true
       return index === 0 && (!room.workspace_id || !knownFolderIds.has(room.workspace_id))
     })
@@ -114,9 +122,40 @@
       <span>搜索消息或频道…</span>
       <kbd>⌘K</kbd>
     </button>
+    <button type="button" class="nav-room inbox-nav-btn" class:active={workspace.rightMode === 'inbox'}
+      onclick={() => { close(); workspace.openRightPanel('inbox') }}>
+      <span class="nav-room-icon"><Inbox size={14} /></span>
+      <span class="nav-room-name">收件箱 · @提及与审批</span>
+      {#if workspace.unreadInboxCount > 0}
+        <span class="mention-badge">{workspace.unreadInboxCount > 99 ? '99+' : workspace.unreadInboxCount}</span>
+      {/if}
+    </button>
   </div>
 
   <nav class="channels-nav" aria-label="文件夹与频道列表">
+    {#if starredRooms.length}
+      <section class="nav-group">
+        <div class="nav-heading folder-head">
+          <span class="cat-toggle"><Star size={12} /> <span class="cat-label">星标置顶</span></span>
+        </div>
+        {#each starredRooms as room (room.id)}
+          <button class="nav-room" class:active={workspace.activeId === room.id}
+            class:has-unread={room.unread_count > 0 && !room.muted} class:is-muted={room.muted}
+            type="button" onclick={() => go(room)}>
+            <span class="nav-room-icon"><RoomIcon type={room.type} /></span>
+            <span class="nav-room-main">
+              <span class="nav-room-name">{room.type === 'dm' ? room.dm_peer?.display_name ?? '私聊' : room.name}</span>
+              {#if hasDraft(room.id)}<small class="draft-tag">[草稿]</small>{/if}
+            </span>
+            {#if (room.mention_count ?? 0) > 0}
+              <span class="mention-badge">@{room.mention_count}</span>
+            {:else if room.unread_count > 0 && !room.muted}
+              <span class="unread">{room.unread_count > 99 ? '99+' : room.unread_count}</span>
+            {/if}
+          </button>
+        {/each}
+      </section>
+    {/if}
     {#each workspace.workspaces as folder, index (folder.id)}
       {@const isOpen = !collapsed[folder.id]}
       {@const rooms = roomsFor(folder, index)}
@@ -181,10 +220,13 @@
               <span class="nav-room-icon"><RoomIcon type={room.type} /></span>
               <span class="nav-room-main">
                 <span class="nav-room-name">{room.name}</span>
-                {#if room.work_dir}<small class="sub-dir-tag">{room.work_dir}</small>{/if}
+                {#if hasDraft(room.id)}<small class="draft-tag">[草稿]</small>
+                {:else if room.work_dir}<small class="sub-dir-tag">{room.work_dir}</small>{/if}
               </span>
               {#if room.muted}<BellOff size={12} class="muted-icon" />{/if}
-              {#if room.unread_count > 0 && !room.muted}
+              {#if (room.mention_count ?? 0) > 0}
+                <span class="mention-badge">@{room.mention_count}</span>
+              {:else if room.unread_count > 0 && !room.muted}
                 <span class="unread">{room.unread_count > 99 ? '99+' : room.unread_count}</span>
               {/if}
             </button>
@@ -213,9 +255,14 @@
         {#if !dmOpen && dmUnreadTotal > 0}
           <span class="unread">{dmUnreadTotal > 99 ? '99+' : dmUnreadTotal}</span>
         {/if}
-        <button class="icon-button" type="button" aria-label="发起私聊" title="发起私聊" onclick={() => { close(); openDmPicker() }}>
-          <Plus size={14} />
-        </button>
+        <div class="folder-head-actions">
+          <button class="icon-button" type="button" aria-label="快速发起多人群聊" title="发起多人群聊（Group DM）" onclick={() => { close(); openGroupDmPicker() }}>
+            <UsersRound size={13} />
+          </button>
+          <button class="icon-button" type="button" aria-label="发起私聊" title="发起私聊" onclick={() => { close(); openDmPicker() }}>
+            <Plus size={14} />
+          </button>
+        </div>
       </div>
 
       {#if dmOpen}
@@ -233,7 +280,13 @@
             {/if}
             <span class="dm-meta">
               <span class="nav-room-name">{peer?.display_name ?? '私聊'}</span>
-              {#if peer?.status_text}<small>{peer.status_text}</small>{/if}
+              {#if hasDraft(room.id)}
+                <small class="draft-tag">[草稿] {workspace.drafts.get(room.id)?.text.slice(0, 28)}</small>
+              {:else if room.last_message_preview}
+                <small>{room.last_message_preview}</small>
+              {:else if peer?.status_text}
+                <small>{peer.status_text}</small>
+              {/if}
             </span>
             {#if peer?.kind === 'bot'}<span class="bot-tag">{peerMember?.bot?.mode === 'provider' ? 'BOT' : 'AGENT'}</span>{/if}
             {#if room.unread_count > 0 && !room.muted}
@@ -260,6 +313,26 @@
         {/if}
       {/if}
     </section>
+
+    {#if archivedRooms.length}
+      <section class="nav-group">
+        <div class="nav-heading folder-head">
+          <button type="button" class="cat-toggle" onclick={() => { archivedOpen = !archivedOpen }}>
+            {#if archivedOpen}<ChevronDown size={12} />{:else}<ChevronRight size={12} />{/if}
+            <Archive size={12} />
+            <span class="cat-label">已归档 ({archivedRooms.length})</span>
+          </button>
+        </div>
+        {#if archivedOpen}
+          {#each archivedRooms as room (room.id)}
+            <button class="nav-room is-muted" class:active={workspace.activeId === room.id} type="button" onclick={() => go(room)}>
+              <span class="nav-room-icon"><RoomIcon type={room.type} /></span>
+              <span class="nav-room-name">{room.name}</span>
+            </button>
+          {/each}
+        {/if}
+      </section>
+    {/if}
   </nav>
 
   {#if workspace.user}

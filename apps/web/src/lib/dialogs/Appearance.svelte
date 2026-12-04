@@ -104,6 +104,23 @@
 
   <section class="settings-card">
     <div class="settings-card-head">
+      <h3>聊天消息布局</h3>
+      <p class="muted">切换专业频道流（Discord / Slack）或亲切左右气泡（微信 / Telegram）视图。</p>
+    </div>
+    <div class="theme-cards">
+      <button type="button" class="theme-card" class:active={workspace.chatLayout === 'stream'}
+        onclick={() => workspace.setChatLayout('stream')}>
+        <strong>频道流（左对齐）</strong>
+      </button>
+      <button type="button" class="theme-card" class:active={workspace.chatLayout === 'bubble'}
+        onclick={() => workspace.setChatLayout('bubble')}>
+        <strong>左右气泡（IM 风格）</strong>
+      </button>
+    </div>
+  </section>
+
+  <section class="settings-card">
+    <div class="settings-card-head">
       <h3>消息提醒</h3>
       <p class="muted">当标签页处于后台时，对未静音频道的新消息发出提醒。</p>
     </div>

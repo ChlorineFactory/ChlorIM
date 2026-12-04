@@ -41,8 +41,9 @@
             <Avatar user={member} size={34} online={member.online} status={member.presence_status} />
             <span class="member-text">
               <strong>
-                <span class="truncate">{member.display_name}</span>
+                <span class="truncate" style={member.roles?.find(r => r.color)?.color ? `color:${member.roles.find(r => r.color)?.color}` : ''}>{member.display_name}</span>
                 {#if member.kind === 'bot'}<span class="bot-tag">{member.bot?.mode === 'provider' ? 'BOT' : 'AGENT'}</span>{/if}
+                {#if member.roles?.[0]}<span class="role-chip" style={member.roles[0].color ? `color:${member.roles[0].color};border-color:${member.roles[0].color}44` : ''}>{member.roles[0].name}</span>{/if}
               </strong>
               <small>@{member.username}</small>
               {#if detail}<small class="member-sub" class:agent-offline={detail === '远程 Bridge 离线' || detail === '本机直连已关闭'}>{detail}</small>{/if}

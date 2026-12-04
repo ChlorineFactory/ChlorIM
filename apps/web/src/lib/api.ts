@@ -1,19 +1,21 @@
 import {
   apiErrorSchema, attachmentSchema, automationListSchema, automationRunListSchema, automationRunSchema, automationSchema,
   bookmarkListSchema, bookmarkSchema, bridgeDeviceListSchema,
-  bridgeFsListSchema, channelFileListSchema, clearedSessionsResponseSchema, codeFileResponseSchema, codeTreeResponseSchema,
-  fsActionResultSchema, gitCommitResponseSchema, gitDiffResponseSchema, gitStatusResponseSchema,
-  imBridgeListSchema, imBridgeSchema, localAgentStatusSchema, memoryListSchema, memorySchema, messagePageSchema,
-  messageSchema, okResponseSchema, opsLogListSchema, opsOverviewSchema, pinListSchema, policyRuleListSchema, policyRuleSchema,
-  pushSubscriptionInfoSchema, pushSubscriptionListSchema, pushVapidKeySchema, reactionToggleResponseSchema, searchHitListSchema,
+  bridgeFsListSchema, channelFileListSchema, channelPermissionOverwriteListSchema, channelSchema, clearedSessionsResponseSchema,
+  codeFileResponseSchema, codeTreeResponseSchema, fsActionResultSchema, gitCommitResponseSchema, gitDiffResponseSchema,
+  gitStatusResponseSchema, imBridgeListSchema, imBridgeSchema, inboxItemListSchema, inboxItemSchema, localAgentStatusSchema,
+  memoryListSchema, memorySchema, messagePageSchema, messageSchema, okResponseSchema, opsLogListSchema, opsOverviewSchema,
+  pinListSchema, policyRuleListSchema, policyRuleSchema, pushSubscriptionInfoSchema, pushSubscriptionListSchema,
+  pushVapidKeySchema, reactionToggleResponseSchema, readReceiptListSchema, roleListSchema, roleSchema, searchHitListSchema,
   sessionListSchema, sessionResponseSchema, skillListSchema, skillSchema, slashCommandResponseSchema, systemVersionSchema,
   transcribeResponseSchema, usageSummarySchema, webhookCreatedSchema, webhookListSchema,
 } from '@chiorim/shared'
 import type {
-  Attachment, Automation, AutomationRun, Bookmark, BridgeDevice, BridgeFsList, ChannelFile, CodeFileResponse, CodeTreeResponse,
-  CreatedWebhook, GitCommitResponse, GitDiffResponse, GitStatusResponse, ImBridge, ImPlatform, LocalAgentStatus, Memory, Message,
-  OpsLogEntry, OpsOverview, PolicyAction, PolicyRule, PushSubscriptionInfo, ReactionSummary, SearchHit, SendMessageRequest,
-  SessionInfo, SessionResponse, Skill, SkillScope, SlashCommandResponse, SystemVersion, UsageSummary, Webhook,
+  Attachment, Automation, AutomationRun, Bookmark, BridgeDevice, BridgeFsList, Channel, ChannelFile,
+  ChannelPermission, ChannelPermissionOverwrite, CodeFileResponse, CodeTreeResponse, CreatedWebhook, GitCommitResponse,
+  GitDiffResponse, GitStatusResponse, ImBridge, ImPlatform, InboxItem, LocalAgentStatus, Memory, Message, NotifyLevel,
+  OpsLogEntry, OpsOverview, PolicyAction, PolicyRule, PushSubscriptionInfo, ReactionSummary, ReadReceipt, Role, SearchHit,
+  SendMessageRequest, SessionInfo, SessionResponse, Skill, SkillScope, SlashCommandResponse, SystemVersion, UsageSummary, Webhook,
 } from '@chiorim/shared'
 import { ZodError } from 'zod'
 import type { ZodType, ZodTypeDef } from 'zod'
@@ -310,6 +312,46 @@ export async function transcribeAudio(blob: Blob, filename = 'voice.webm'): Prom
   const parsed = transcribeResponseSchema.parse(await resp.json())
   return parsed.text
 }
+
+// Phase A (v0.9.0): Discord Roles, Channel Permission Overwrites, Inbox, Read Receipts, Forward & Group DM
+export const listRoles = (): Promise<Role[]> => api('/roles', roleListSchema)
+export const createRole = (payload: { name: string; color?: string | null; position?: number; permissions: ChannelPermission[] }): Promise<Role> =>
+  api('/roles', roleSchema, 'POST', payload)
+export const updateRole = (id: string, payload: { name?: string; color?: string | null; position?: number; permissions?: ChannelPermission[] }): Promise<Role> =>
+  api(`/roles/${id}`, roleSchema, 'PATCH', payload)
+export const deleteRole = (id: string) => remove(`/roles/${id}`)
+export const setUserRoles = (userId: string, role_ids: string[]) =>
+  api(`/users/${userId}/roles`, okResponseSchema, 'PUT', { role_ids })
+
+export const listChannelPermissions = (channelId: string): Promise<ChannelPermissionOverwrite[]> =>
+  api(`/channels/${channelId}/permissions`, channelPermissionOverwriteListSchema)
+export const putChannelPermissionOverwrite = (
+  channelId: string, targetType: 'role' | 'user', targetId: string,
+  payload: { allow: ChannelPermission[]; deny: ChannelPermission[] },
+): Promise<ChannelPermissionOverwrite[]> =>
+  api(`/channels/${channelId}/permissions/${targetType}/${targetId}`, channelPermissionOverwriteListSchema, 'PUT', payload)
+export const deleteChannelPermissionOverwrite = (channelId: string, targetType: 'role' | 'user', targetId: string) =>
+  remove(`/channels/${channelId}/permissions/${targetType}/${targetId}`)
+
+export const listInbox = (params?: { unread?: boolean; kind?: string }): Promise<InboxItem[]> => {
+  const q = new URLSearchParams()
+  if (params?.unread) q.set('unread', '1')
+  if (params?.kind) q.set('kind', params.kind)
+  const suffix = q.toString() ? `?${q}` : ''
+  return api(`/inbox${suffix}`, inboxItemListSchema)
+}
+export const markInboxRead = (id: string): Promise<InboxItem> => api(`/inbox/${id}/read`, inboxItemSchema, 'POST')
+export const markAllInboxRead = () => api('/inbox/read-all', okResponseSchema, 'POST')
+
+export const createGroupDm = (member_ids: string[], name?: string): Promise<Channel> =>
+  api('/channels/group-dm', channelSchema, 'POST', { member_ids, ...(name?.trim() ? { name: name.trim() } : {}) })
+export const listChannelReads = (channelId: string): Promise<ReadReceipt[]> =>
+  api(`/channels/${channelId}/reads`, readReceiptListSchema)
+export const updateChannelPrefs = (channelId: string, patch: { muted?: boolean; starred?: boolean; notify_level?: NotifyLevel }): Promise<Channel> =>
+  api(`/channels/${channelId}/preferences`, channelSchema, 'PATCH', patch)
+export const forwardMessages = (payload: {
+  message_ids: string[]; target_channel_id: string; mode: 'single' | 'merged'; note?: string
+}) => api('/messages/forward', messageSchema.array(), 'POST', payload)
 
 export async function copyText(text: string) {
   if (navigator.clipboard) {
