@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Copy, FolderOpen, Server, Terminal } from 'lucide-svelte'
+  import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import { copyText } from '$lib/api'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
@@ -49,52 +50,42 @@ hermes gateway status`
   }
 </script>
 
-<div class="settings-section-stack">
-  <section class="settings-card">
-    <div class="settings-card-head row-between">
-      <div>
-        <h3><FolderOpen size={15} /> 本机直连（免装 Bridge）与多文件夹路由</h3>
-        <p class="muted">如果 <code>codex</code> / <code>claude</code> / <code>agy</code> 与 ChlorIM 服务端装在<strong>同一台机器</strong>（非 Docker 隔离），在「Bots 与 Agents」直接选「本机直连 Agent」即可开箱即用，无需安装 <code>chior-bridge</code>。可以通过环境变量 <code>LOCAL_ALLOWED_ROOTS</code> 限制可访问目录（默认用户主目录）。</p>
-      </div>
-    </div>
-  </section>
+<div class="settings-stack">
+  <SettingsSection>
+    {#snippet title()}<FolderOpen size={15} /> 本机直连（免装 Bridge）与多文件夹路由{/snippet}
+    {#snippet description()}如果 <code>codex</code> / <code>claude</code> / <code>agy</code> 与 ChlorIM 服务端装在<strong>同一台机器</strong>（非 Docker 隔离），在「Bots 与 Agents」直接选「本机直连 Agent」即可开箱即用，无需安装 <code>chior-bridge</code>。可以通过环境变量 <code>LOCAL_ALLOWED_ROOTS</code> 限制可访问目录（默认用户主目录）。{/snippet}
+  </SettingsSection>
 
-  <section class="settings-card">
-    <div class="settings-card-head row-between">
-      <div>
-        <h3><Terminal size={15} /> chior-bridge 远程设备服务</h3>
-        <p class="muted">当 Agent 在<strong>另一台电脑</strong>，或 ChlorIM 运行在 <strong>Docker 容器</strong>中而 CLI 在宿主机上时，在目标设备运行 <code>chior-bridge</code> 接入。</p>
-      </div>
+  <SettingsSection>
+    {#snippet title()}<Terminal size={15} /> chior-bridge 远程设备服务{/snippet}
+    {#snippet description()}当 Agent 在<strong>另一台电脑</strong>，或 ChlorIM 运行在 <strong>Docker 容器</strong>中而 CLI 在宿主机上时，在目标设备运行 <code>chior-bridge</code> 接入。{/snippet}
+    {#snippet actions()}
       <button type="button" class="button quiet compact" onclick={() => void copy(bridgeSnippet, '命令')}>
         <Copy size={13} /> 复制命令
       </button>
-    </div>
+    {/snippet}
     <pre class="guide-code">{bridgeSnippet}</pre>
-  </section>
+  </SettingsSection>
 
-  <section class="settings-card">
-    <div class="settings-card-head row-between">
-      <div>
-        <h3><Terminal size={15} /> Hermes Gateway 原生平台插件</h3>
-        <p class="muted">将 ChlorIM 直接注册为 Hermes Agent 的原生聊天平台（支持流式回复、Cron 推送、远程目录浏览与离线排队）。</p>
-      </div>
+  <SettingsSection>
+    {#snippet title()}<Terminal size={15} /> Hermes Gateway 原生平台插件{/snippet}
+    {#snippet description()}将 ChlorIM 直接注册为 Hermes Agent 的原生聊天平台（支持流式回复、Cron 推送、远程目录浏览与离线排队）。{/snippet}
+    {#snippet actions()}
       <button type="button" class="button quiet compact" onclick={() => void copy(hermesPluginSnippet, 'Hermes 插件命令')}>
         <Copy size={13} /> 复制命令
       </button>
-    </div>
+    {/snippet}
     <pre class="guide-code">{hermesPluginSnippet}</pre>
-  </section>
+  </SettingsSection>
 
-  <section class="settings-card">
-    <div class="settings-card-head row-between">
-      <div>
-        <h3><Server size={15} /> ChiorIM MCP Server</h3>
-        <p class="muted">先运行 <code>pnpm --dir packages/mcp link</code>，再加入客户端 MCP 配置。</p>
-      </div>
+  <SettingsSection>
+    {#snippet title()}<Server size={15} /> ChiorIM MCP Server{/snippet}
+    {#snippet description()}先运行 <code>pnpm --dir packages/mcp link</code>，再加入客户端 MCP 配置。{/snippet}
+    {#snippet actions()}
       <button type="button" class="button quiet compact" onclick={() => void copy(mcpSnippet, 'MCP 配置')}>
         <Copy size={13} /> 复制 JSON
       </button>
-    </div>
+    {/snippet}
     <pre class="guide-code">{mcpSnippet}</pre>
-  </section>
+  </SettingsSection>
 </div>

@@ -53,7 +53,10 @@
 
 <main class="auth-screen">
   <button class="icon-button auth-theme" type="button" aria-label="切换主题" title="切换主题"
-    onclick={() => workspace.setTheme(workspace.theme === 'dark' ? 'light' : 'dark')}>
+    onclick={() => {
+      const theme = workspace.theme === 'dark' ? 'light' : 'dark'
+      if (!workspace.setTheme(theme)) workspace.setTheme(theme, false)
+    }}>
     {#if workspace.theme === 'dark'}<Sun size={18} />{:else}<Moon size={18} />{/if}
   </button>
 

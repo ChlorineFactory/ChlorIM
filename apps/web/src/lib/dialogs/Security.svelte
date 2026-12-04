@@ -6,6 +6,8 @@
   import { api, errorText, listSessions, remove, revokeOtherSessions } from '$lib/api'
   import { formatStamp } from '$lib/format'
   import { summarizeUserAgent } from '$lib/presets'
+  import SaveBar from '$lib/components/settings/SaveBar.svelte'
+  import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
   let { workspace }: { workspace: Workspace } = $props()
@@ -16,6 +18,16 @@
   let revokeOthers = $state(true)
   let pwBusy = $state(false)
   let pwError = $state('')
+  let passwordForm: HTMLFormElement
+  const passwordDirty = $derived(Boolean(currentPassword || newPassword || confirmPassword || !revokeOthers))
+
+  function resetPassword() {
+    currentPassword = ''
+    newPassword = ''
+    confirmPassword = ''
+    revokeOthers = true
+    pwError = ''
+  }
 
   let sessions = $state<SessionInfo[]>([])
   let sessionsBusy = $state(false)
@@ -43,9 +55,7 @@
         revoke_others: revokeOthers,
       })
       await api('/auth/change-password', okResponseSchema, 'POST', payload)
-      currentPassword = ''
-      newPassword = ''
-      confirmPassword = ''
+      resetPassword()
       workspace.toast('密码已更新', 'success')
       await loadSessions()
     } catch (failure) { pwError = errorText(failure) }
@@ -64,7 +74,7 @@
     try {
       await remove('/auth/sessions/' + session.id)
       if (session.current) {
-        workspace.settingsTab = null
+        workspace.clearSettings()
         await workspace.bootstrap()
         return
       }
@@ -92,13 +102,10 @@
   }
 </script>
 
-<div class="settings-section-stack">
-  <section class="settings-card">
-    <div class="settings-card-head">
-      <h3><KeyRound size={15} /> 修改密码</h3>
-      <p class="muted">密码长度 8–256 个字符，建议开启「下线其他设备」。</p>
-    </div>
-    <form class="stack-form" onsubmit={submitPassword}>
+<div class="settings-stack">
+  <SettingsSection description="密码长度 8–256 个字符，建议开启「下线其他设备」">
+    {#snippet title()}<KeyRound size={15} /> 修改密码{/snippet}
+    <form bind:this={passwordForm} class="stack-form" onsubmit={submitPassword}>
       <label>当前密码
         <input type="password" bind:value={currentPassword} required minlength={8} autocomplete="current-password" />
       </label>
@@ -112,24 +119,19 @@
       </div>
       <label class="check-row"><input type="checkbox" bind:checked={revokeOthers} /> 修改成功后自动下线其他全部设备</label>
       {#if pwError}<p class="form-error" role="alert">{pwError}</p>{/if}
-      <div class="dialog-actions">
-        <button type="submit" class="button primary" disabled={pwBusy}>{pwBusy ? '提交中…' : '更新密码'}</button>
-      </div>
+      <SaveBar {workspace} dirty={passwordDirty} busy={pwBusy} onSave={() => passwordForm.requestSubmit()} onReset={resetPassword} />
     </form>
-  </section>
+  </SettingsSection>
 
-  <section class="settings-card">
-    <div class="settings-card-head row-between">
-      <div>
-        <h3><Laptop size={15} /> 活跃登录设备（{sessions.length}）</h3>
-        <p class="muted">会话 30 天滑动续期，随时可撤销不认识的设备。</p>
-      </div>
+  <SettingsSection description="会话 30 天滑动续期，随时可撤销不认识的设备">
+    {#snippet title()}<Laptop size={15} /> 活跃登录设备（{sessions.length}）{/snippet}
+    {#snippet actions()}
       {#if sessions.length > 1}
         <button type="button" class="button quiet danger-on-hover" disabled={sessionsBusy} onclick={() => void revokeAllOthers()}>
           <LogOut size={14} /> 下线其他设备
         </button>
       {/if}
-    </div>
+    {/snippet}
     {#if sessionsError}<p class="form-error" role="alert">{sessionsError}</p>{/if}
     <div class="manage-list">
       {#each sessions as item (item.id)}
@@ -152,5 +154,5 @@
       {/each}
     </div>
     <p class="hint-line"><ShieldAlert size={13} /> 登录和注册均已启用滑动窗口限流保护。</p>
-  </section>
+  </SettingsSection>
 </div>

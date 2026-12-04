@@ -361,9 +361,18 @@
     </div>
   </form>
 {:else if tab === 'permissions' && room && canManage}
-  <ChannelPermissions {workspace} channel={room} />
+  {#if workspace.user?.is_admin}
+    <div class="settings-stack">
+      <p class="muted">在设置中心配置此频道的角色和成员权限。</p>
+      <button type="button" class="button primary self-start" onclick={async () => {
+        if (await workspace.openSettings('roles', { subTab: 'overrides', channelId: room.id })) close()
+      }}>在设置中编辑此频道权限</button>
+    </div>
+  {:else}
+    <ChannelPermissions {workspace} channel={room} />
+  {/if}
 {:else if tab === 'members' && room}
-  <div class="settings-section-stack">
+  <div class="settings-stack">
     {#if canManage}
       <div class="form-row">
         <select bind:value={addId} aria-label="选择要添加的成员">
@@ -391,7 +400,7 @@
     </div>
   </div>
 {:else if tab === 'webhooks' && room && canManage}
-  <div class="settings-section-stack">
+  <div class="settings-stack">
     <form class="form-row" onsubmit={addWebhook}>
       <input bind:value={hookName} maxlength={100} required placeholder="Webhook 名称（如 GitHub / CI）" />
       <button type="submit" class="button primary" disabled={busy || !hookName.trim()}><Plus size={15} /> 创建</button>

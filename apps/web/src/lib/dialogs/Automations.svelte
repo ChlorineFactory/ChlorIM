@@ -7,6 +7,7 @@
     runAutomationNow, updateAutomation,
   } from '$lib/api'
   import { formatStamp } from '$lib/format'
+  import SaveBar from '$lib/components/settings/SaveBar.svelte'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
   let { workspace }: { workspace: Workspace } = $props()
@@ -33,6 +34,39 @@
 
   const channels = $derived(workspace.channels.filter(c => c.type !== 'dm'))
   const bots = $derived(workspace.members.filter(m => m.kind === 'bot' && !m.disabled))
+
+  let form = $state<HTMLFormElement>()
+  let original = $state('')
+  const dirty = $derived(formValues() !== original)
+
+  function formValues() {
+    return JSON.stringify([name, kind, channelId, botId, cronExpr, timezone, webhookId, matchRegex, promptTemplate, createThread])
+  }
+
+  function closeEditor() {
+    creating = false
+    error = ''
+    name = ''
+    kind = 'cron'
+    channelId = channels.find(channel => channel.id === workspace.activeId)?.id ?? channels[0]?.id ?? ''
+    botId = bots[0]?.id ?? ''
+    cronExpr = '0 9 * * *'
+    timezone = 'Asia/Shanghai'
+    webhookId = ''
+    matchRegex = ''
+    promptTemplate = ''
+    createThread = true
+    void loadHooksForChannel(channelId)
+  }
+
+  async function toggleEditor() {
+    if (creating) {
+      if (await workspace.canLeaveSettings()) closeEditor()
+    } else {
+      original = formValues()
+      creating = true
+    }
+  }
 
   async function load() {
     loading = true
@@ -92,7 +126,8 @@
     try {
       const updated = await updateAutomation(item.id, { enabled: !item.enabled })
       items = items.map(a => a.id === item.id ? updated : a)
-    } catch (failure) { error = errorText(failure) }
+      workspace.toast('已保存', 'success')
+    } catch (failure) { error = errorText(failure); workspace.toast(error, 'error') }
     finally { busy = false }
   }
 
@@ -134,10 +169,10 @@
   }
 </script>
 
-<div class="settings-section-stack">
+<div class="settings-stack">
   <div class="row-between">
     <p class="muted">配置内置 Cron 定时任务（支持所有 Bot）或 Webhook 事件自动触发规则。</p>
-    <button type="button" class="button primary" onclick={() => { creating = !creating }}>
+    <button type="button" class="button primary" disabled={busy} onclick={() => void toggleEditor()}>
       <Plus size={14} /> {creating ? '收起表单' : '新建自动化'}
     </button>
   </div>
@@ -145,7 +180,7 @@
   {#if error}<p class="form-error" role="alert">{error}</p>{/if}
 
   {#if creating}
-    <form class="stack-form manage-card" onsubmit={submit}>
+    <form bind:this={form} class="stack-form manage-card" onsubmit={submit}>
       <div class="form-row two">
         <label>任务名称<input bind:value={name} required maxlength={100} placeholder="例如：每日服务器巡检 / CI 失败自动排查" /></label>
         <label>触发类型
@@ -200,10 +235,7 @@
         <textarea bind:value={promptTemplate} required rows="3" placeholder="例如：请检查今日服务健康状态并汇报摘要"></textarea>
       </label>
 
-      <div class="dialog-actions">
-        <button type="button" class="button quiet" onclick={() => { creating = false }}>取消</button>
-        <button type="submit" class="button primary" disabled={busy || (kind === 'webhook_rule' && !webhookId)}>保存自动化</button>
-      </div>
+      <SaveBar {workspace} {dirty} {busy} canSave={kind !== 'webhook_rule' || Boolean(webhookId)} onSave={() => form?.requestSubmit()} onReset={closeEditor} />
     </form>
   {/if}
 

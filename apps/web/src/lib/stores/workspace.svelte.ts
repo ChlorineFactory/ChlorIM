@@ -1,4 +1,8 @@
+import { replaceState } from '$app/navigation'
+import { page } from '$app/state'
 import { SvelteMap } from 'svelte/reactivity'
+import { SETTINGS, settingsTabFromHash } from '$lib/settings-registry'
+import type { SettingsTab } from '$lib/settings-registry'
 import {
   authResponseSchema, channelListSchema, channelPreferenceSchema, channelSchema, clientDownSchema,
   clientUpSchema, dmCreateSchema, memberListSchema, messagePatchSchema, messageSchema,
@@ -19,7 +23,7 @@ import {
 export const scopeKey = (channel: string, thread?: string | null) => thread ? `${channel}/${thread}` : channel
 
 export type RightPanelMode = 'members' | 'thread' | 'pins' | 'files' | 'bookmarks' | 'code' | 'git' | 'terminal' | 'memory' | 'artifacts' | 'inbox'
-export type SettingsTab = 'profile' | 'security' | 'appearance' | 'bots' | 'providers' | 'members' | 'bridge' | 'automations' | 'ops' | 'skills' | 'governance' | 'im_bridges' | 'roles'
+type SettingsIntent = { channelId?: string; subTab?: string }
 
 type Feed = {
   rows: Message[]
@@ -108,6 +112,9 @@ export class Workspace {
 
   // Global overlays
   settingsTab = $state<SettingsTab | null>(null)
+  settingsIntent = $state<SettingsIntent | null>(null)
+  settingsDirty = $state(false)
+  settingsShowContent = $state(false)
   searchOpen = $state(false)
   searchChannelFilter = $state('')
   confirmState = $state<ConfirmRequest | null>(null)
@@ -158,24 +165,26 @@ export class Workspace {
   private detailsChanged = new Map<string, number>()
   private feedOrder: string[] = []
   private toastSeq = 0
+  private settingsDrafts = new Set<symbol>()
+  private confirmingSettingsLeave = false
 
   /** persist=false 用于"跟随系统"解析结果：仅生效，不写回用户选择。 */
   setTheme(theme: 'dark' | 'light', persist = true) {
+    if (persist) {
+      try { localStorage.setItem('chior-theme', theme) } catch { return false }
+    }
     this.theme = theme
     document.documentElement.dataset.theme = theme
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
     if (meta) meta.content = theme === 'dark' ? '#0b1110' : '#e4ece9'
-    if (!persist) return
-    try { localStorage.setItem('chior-theme', theme) } catch { /* Optional */ }
+    return true
   }
 
   setNotifyPrefs(desktop: boolean, sound: boolean) {
+    if (desktop !== this.desktopNotify) localStorage.setItem('chior-notify-desktop', desktop ? '1' : '0')
+    if (sound !== this.soundNotify) localStorage.setItem('chior-notify-sound', sound ? '1' : '0')
     this.desktopNotify = desktop
     this.soundNotify = sound
-    try {
-      localStorage.setItem('chior-notify-desktop', desktop ? '1' : '0')
-      localStorage.setItem('chior-notify-sound', sound ? '1' : '0')
-    } catch { /* Optional */ }
   }
 
   toast(text: string, kind: Toast['kind'] = 'info') {
@@ -201,8 +210,71 @@ export class Workspace {
     current?.resolve(ok)
   }
 
-  openSettings(tab: SettingsTab = 'profile') {
-    this.settingsTab = tab
+  trackSettingsDraft() {
+    const draft = Symbol()
+    this.settingsDrafts.add(draft)
+    this.settingsDirty = true
+    return () => {
+      this.settingsDrafts.delete(draft)
+      this.settingsDirty = this.settingsDrafts.size > 0
+    }
+  }
+
+  async canLeaveSettings() {
+    if (!this.settingsDirty) return true
+    if (this.confirmingSettingsLeave) return false
+    this.confirmingSettingsLeave = true
+    try {
+      return await this.confirm({
+        title: '放弃未保存的修改？',
+        description: '离开后，当前表单里的修改会丢失。',
+        confirmLabel: '放弃修改',
+        danger: true,
+      })
+    } finally {
+      this.confirmingSettingsLeave = false
+    }
+  }
+
+  async openSettings(tab?: SettingsTab, intent: SettingsIntent | null = null) {
+    const entry = SETTINGS.find(item => item.id === (tab ?? 'profile'))
+    const next = entry && (!entry.adminOnly || this.user?.is_admin) ? entry.id : 'profile'
+    const changing = this.settingsTab !== next || !tab || intent !== null
+    if (changing && this.settingsDirty && !await this.canLeaveSettings()) return false
+    this.settingsIntent = intent
+    this.settingsShowContent = Boolean(tab)
+    this.settingsTab = next
+    this.writeSettingsHash()
+    return true
+  }
+
+  async closeSettings() {
+    if (this.settingsDirty && !await this.canLeaveSettings()) return false
+    this.clearSettings()
+    return true
+  }
+
+  clearSettings() {
+    this.settingsTab = null
+    this.settingsIntent = null
+    this.settingsShowContent = false
+    this.settingsDrafts.clear()
+    this.settingsDirty = false
+    this.writeSettingsHash()
+  }
+
+  async readSettingsHash() {
+    const tab = settingsTabFromHash(window.location.hash)
+    const changed = tab ? await this.openSettings(tab) : !this.settingsTab || await this.closeSettings()
+    if (!changed) this.writeSettingsHash()
+  }
+
+  private writeSettingsHash() {
+    if (typeof window === 'undefined') return
+    const url = new URL(window.location.href)
+    if (this.settingsTab) url.hash = `settings/${this.settingsTab}`
+    else if (url.hash.startsWith('#settings/')) url.hash = ''
+    if (url.href !== window.location.href) replaceState(url, page.state)
   }
 
   openSearch(channelId = '') {
@@ -214,7 +286,7 @@ export class Workspace {
     try {
       // 与 app.html 的首帧预置保持一致：已保存的选择优先，未保存时跟随系统且不写回。
       const saved = localStorage.getItem('chior-theme')
-      if (saved === 'light' || saved === 'dark') this.setTheme(saved)
+      if (saved === 'light' || saved === 'dark') this.setTheme(saved, false)
       else this.setTheme(window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark', false)
       this.desktopNotify = localStorage.getItem('chior-notify-desktop') === '1' && typeof Notification !== 'undefined' && Notification.permission === 'granted'
       this.soundNotify = localStorage.getItem('chior-notify-sound') === '1'
@@ -260,7 +332,10 @@ export class Workspace {
         if (targetCh) {
           if (msg) void this.jumpToMessage(targetCh.id, msg)
           else this.setChannel(targetCh)
-          window.history.replaceState({}, '', window.location.pathname)
+          const url = new URL(window.location.href)
+          url.searchParams.delete('channel')
+          url.searchParams.delete('message')
+          replaceState(url, page.state)
         }
       }
     }).catch(error => this.report(error))
@@ -279,8 +354,9 @@ export class Workspace {
   }
 
   setChatLayout(mode: 'stream' | 'bubble') {
+    try { localStorage.setItem('chiorim_layout', mode) } catch { return false }
     this.chatLayout = mode
-    try { localStorage.setItem('chiorim_layout', mode) } catch { /* ignore */ }
+    return true
   }
 
   private loadSavedDrafts() {
@@ -444,7 +520,7 @@ export class Workspace {
     this.activeId = ''
     this.threadId = null
     this.rightMode = 'members'
-    this.settingsTab = null
+    this.clearSettings()
     this.searchOpen = false
     this.user = null
     this.attempts = 0

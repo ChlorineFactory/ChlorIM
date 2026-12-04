@@ -65,7 +65,7 @@
   onMount(() => { void refresh(false) })
 </script>
 
-<div class="settings-section-stack">
+<div class="settings-stack">
   <div class="row-between">
     <div class="row-between" style="gap: 8px;">
       <strong>系统版本 v{overview?.version ?? version?.current ?? '...'}</strong>

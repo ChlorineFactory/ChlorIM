@@ -13,10 +13,13 @@
   import type { BotTemplate } from '$lib/presets'
   import AvatarField from '$lib/components/AvatarField.svelte'
   import RoomIcon from '$lib/components/RoomIcon.svelte'
+  import SaveBar from '$lib/components/settings/SaveBar.svelte'
+  import type { Workspace } from '$lib/stores/workspace.svelte'
 
   type UiMode = 'local' | 'hermes' | 'bridge' | 'provider'
 
-  let { initial, template, isAdmin = false, providers, folders, rooms, close, saved }: {
+  let { workspace, initial, template, isAdmin = false, providers, folders, rooms, close, saved }: {
+    workspace: Workspace
     initial?: Bot
     template?: BotTemplate
     isAdmin?: boolean
@@ -56,12 +59,20 @@
   }))
   let localCwd = $state(untrack(() => initial?.local_cwd ?? ''))
   let permissionMode = $state<PermissionMode>(untrack(() => initial?.permission_mode ?? 'default'))
-  let dailyBudget = $state<string>(untrack(() => initial?.daily_budget_usd != null ? String(initial.daily_budget_usd) : ''))
+  let dailyBudget = $state<number | undefined>(untrack(() => initial?.daily_budget_usd ?? undefined))
   let roomIds = $state<string[]>(untrack(() => rooms.filter(room => room.type === 'public').map(room => room.id)))
   let localStatus = $state<LocalAgentStatus | null>(null)
   let error = $state('')
   let uploading = $state(false)
   let busy = $state(false)
+  let form: HTMLFormElement
+
+  function formValues() {
+    return JSON.stringify([uiMode, name, username, avatar, bio, trigger, provider, model, prompt,
+      temperature, context, driver, localCwd, permissionMode, dailyBudget, roomIds])
+  }
+  const original = untrack(formValues)
+  const dirty = $derived(formValues() !== original)
 
   onMount(() => {
     void getLocalAgentStatus().then(status => { localStatus = status }).catch(() => {})
@@ -119,10 +130,9 @@
     busy = true
     error = ''
     try {
-      const parsedBudget = dailyBudget.trim() === '' ? null : Number(dailyBudget)
       const profile = {
         display_name: name, avatar_url: avatar.trim() || null, bio, trigger_policy: trigger,
-        daily_budget_usd: parsedBudget !== null && Number.isFinite(parsedBudget) ? parsedBudget : null,
+        daily_budget_usd: dailyBudget ?? null,
       }
       const settings = uiMode === 'provider'
         ? { provider_id: provider, model, system_prompt: prompt, temperature, context_limit: context }
@@ -146,7 +156,7 @@
   }
 </script>
 
-<form class="stack-form editor-card" onsubmit={submit}>
+<form bind:this={form} class="stack-form editor-card" onsubmit={submit}>
   <h3>{initial ? '编辑 ' + initial.user.display_name : template ? `创建 · ${template.label}` : '创建 Bot'}</h3>
 
   <label>模式
@@ -196,7 +206,7 @@
         <datalist id="chior-bot-models">{#each models as item (item)}<option value={item}></option>{/each}</datalist>
       </label>
     </div>
-    {#if !providers.length}<p class="muted">请先在左侧「模型 Providers」添加一个上游提供商。</p>{/if}
+    {#if !providers.length}<p class="muted">请先在「模型服务」添加一个上游提供商</p>{/if}
     <label>System Prompt<textarea bind:value={prompt} rows="3" maxlength={60000} placeholder="可选：给这个 Bot 设定角色与回复风格"></textarea></label>
     <div class="form-row two">
       <label>Temperature<input type="number" bind:value={temperature} min="0" max="2" step="0.01" required /></label>
@@ -292,8 +302,6 @@
 
   {#if error}<p class="form-error" role="alert">{error}</p>{/if}
 
-  <div class="dialog-actions">
-    <button class="button quiet" type="button" onclick={close}>取消</button>
-    <button class="button primary" type="submit" disabled={busy || uploading || !valid}>{initial ? '保存修改' : '创建 Bot'}</button>
-  </div>
+  <SaveBar {workspace} {dirty} busy={busy || uploading} canSave={valid} allowPristine={!initial}
+    onSave={() => form.requestSubmit()} onReset={close} />
 </form>

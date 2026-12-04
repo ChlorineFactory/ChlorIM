@@ -5,6 +5,7 @@
   import { api, errorText } from '$lib/api'
   import { PRESENCE_META } from '$lib/presets'
   import AvatarField from '$lib/components/AvatarField.svelte'
+  import SaveBar from '$lib/components/settings/SaveBar.svelte'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
   let { workspace, user }: { workspace: Workspace; user: User } = $props()
@@ -16,6 +17,18 @@
   let uploading = $state(false)
   let busy = $state(false)
   let error = $state('')
+  let form: HTMLFormElement
+  const dirty = $derived(name !== user.display_name || avatar !== (user.avatar_url ?? '') ||
+    bio !== user.bio || presence !== user.presence_status || statusText !== user.status_text)
+
+  function reset(profile = user) {
+    name = profile.display_name
+    avatar = profile.avatar_url ?? ''
+    bio = profile.bio
+    presence = profile.presence_status
+    statusText = profile.status_text
+    error = ''
+  }
 
   async function submit(event: SubmitEvent) {
     event.preventDefault()
@@ -34,13 +47,14 @@
       if (workspace.directory[updated.id]) {
         workspace.directory[updated.id] = { ...workspace.directory[updated.id], ...updated }
       }
+      reset(updated)
       workspace.toast('个人资料已保存', 'success')
     } catch (failure) { error = errorText(failure) }
     finally { busy = false }
   }
 </script>
 
-<form class="stack-form" onsubmit={submit}>
+<form bind:this={form} class="stack-form" onsubmit={submit}>
   <AvatarField bind:value={avatar} {name} onbusy={(value) => { uploading = value }} />
 
   <div class="form-row two">
@@ -63,7 +77,5 @@
 
   {#if error}<p class="form-error" role="alert">{error}</p>{/if}
 
-  <div class="dialog-actions">
-    <button class="button primary" disabled={busy || uploading} type="submit">{busy ? '保存中…' : '保存更改'}</button>
-  </div>
+  <SaveBar {workspace} {dirty} busy={busy || uploading} onSave={() => form.requestSubmit()} onReset={() => reset()} />
 </form>

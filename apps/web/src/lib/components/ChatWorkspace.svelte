@@ -48,7 +48,13 @@
   // 懒加载失败后的重试计数：递增会让对应 {#await} 重新求值。
   let lazyRetry = $state(0)
 
-  onMount(() => { warmIdle(idlePrefetch) })
+  onMount(() => {
+    warmIdle(idlePrefetch)
+    const onSettingsHash = () => { void workspace.readSettingsHash() }
+    onSettingsHash()
+    window.addEventListener('hashchange', onSettingsHash)
+    return () => window.removeEventListener('hashchange', onSettingsHash)
+  })
 
   const channel = $derived(workspace.active)
   const canManage = $derived(Boolean(workspace.user?.is_admin || workspace.user?.id === channel?.created_by || workspace.hasPerm('manage_channel', channel)))
@@ -406,12 +412,12 @@
     <div class="lazy-overlay"><div class="lazy-card settings-size"><span class="spinner"></span> 正在加载设置中心…</div></div>
   {:then m}
     {@const LazySettings = m.default}
-    <LazySettings {workspace} close={() => { workspace.settingsTab = null }} />
+    <LazySettings {workspace} />
   {:catch}
     <div class="lazy-overlay"><div class="lazy-card modal-size">
       <span>设置中心加载失败</span>
       <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
-      <button type="button" class="button quiet compact" onclick={() => { workspace.settingsTab = null }}>关闭</button>
+      <button type="button" class="button quiet compact" onclick={() => void workspace.closeSettings()}>关闭</button>
     </div></div>
   {/await}
 {/if}

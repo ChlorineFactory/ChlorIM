@@ -85,7 +85,11 @@
       if (next === 'allow') allow.push(perm)
       if (next === 'deny') deny.push(perm)
       overwrites = await putChannelPermissionOverwrite(channel.id, currentTarget.type, currentTarget.id, { allow, deny })
-    } catch (failure) { error = errorText(failure) }
+      workspace.toast('已保存', 'success')
+    } catch (failure) {
+      error = errorText(failure)
+      workspace.toast(error, 'error')
+    }
     finally { busy = false }
   }
 
@@ -123,8 +127,11 @@
       const deny: ChannelPermission[] = (ev?.deny ?? []).filter(p => p !== 'view_channel')
       if (!isPrivatePreset) deny.push('view_channel')
       overwrites = await putChannelPermissionOverwrite(channel.id, 'role', 'everyone', { allow, deny })
-      workspace.toast(!isPrivatePreset ? '已开启私密可见性：仅被允许的角色/成员可见' : '已恢复 @everyone 可见', 'info')
-    } catch (failure) { error = errorText(failure) }
+      workspace.toast('已保存', 'success')
+    } catch (failure) {
+      error = errorText(failure)
+      workspace.toast(error, 'error')
+    }
     finally { busy = false }
   }
 
@@ -142,7 +149,7 @@
   }
 </script>
 
-<div class="settings-section-stack">
+<div class="settings-stack">
   {#if error}<p class="form-error" role="alert">{error}</p>{/if}
 
   <div class="manage-card row-between" style="flex-wrap: wrap; gap: 8px;">

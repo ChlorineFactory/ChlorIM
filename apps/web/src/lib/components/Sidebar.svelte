@@ -398,7 +398,7 @@
           <Bookmark size={15} />
         </button>
         <button class="icon-button" type="button" title="设置中心" aria-label="设置中心"
-          onclick={() => { close(); statusMenu = false; workspace.openSettings('profile') }}>
+          onclick={() => { close(); statusMenu = false; void workspace.openSettings() }}>
           <Settings size={16} />
         </button>
       </div>

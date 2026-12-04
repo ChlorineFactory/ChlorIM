@@ -1,9 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Plus, Shield, Trash2, Users } from 'lucide-svelte'
+  import { Shield, Trash2, Users } from 'lucide-svelte'
   import type { ChannelPermission, Role } from '@chiorim/shared'
   import { createRole, deleteRole, errorText, listRoles, setUserRoles, updateRole } from '$lib/api'
   import Avatar from '$lib/components/Avatar.svelte'
+  import SaveBar from '$lib/components/settings/SaveBar.svelte'
+  import SettingRow from '$lib/components/settings/SettingRow.svelte'
+  import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
   let { workspace }: { workspace: Workspace } = $props()
@@ -29,7 +32,9 @@
   let busy = $state(false)
   let error = $state('')
   let newName = $state('')
-  let newColor = $state('#3dd6b5')
+  const defaultColor = '#3dd6b5'
+  let newColor = $state(defaultColor)
+  let createForm: HTMLFormElement
 
   let editName = $state('')
   let editColor = $state('')
@@ -37,6 +42,17 @@
 
   const selected = $derived(roles.find(r => r.id === activeId) ?? roles[0] ?? null)
   const humans = $derived(workspace.members.filter(m => m.kind === 'human'))
+  const createDirty = $derived(Boolean(newName) || newColor !== defaultColor)
+  const editDirty = $derived(Boolean(selected && (
+    editName !== selected.name || editColor !== (selected.color ?? '') ||
+    editPerms.length !== selected.permissions.length || editPerms.some(perm => !selected?.permissions.includes(perm))
+  )))
+
+  function resetCreate() {
+    newName = ''
+    newColor = defaultColor
+    error = ''
+  }
 
   function syncDraft(role: Role | null) {
     if (!role) return
@@ -55,10 +71,21 @@
 
   onMount(() => { void load() })
 
-  function selectRole(role: Role) {
+  function selectRole(role: Role | null) {
+    if (!role) return
     activeId = role.id
     syncDraft(role)
     if (role.is_default) tab = 'perms'
+  }
+
+  async function pickRole(role: Role) {
+    if (role.id !== activeId && await workspace.canLeaveSettings()) selectRole(role)
+  }
+
+  async function pickTab(next: typeof tab) {
+    if (next === tab || (editDirty && !await workspace.canLeaveSettings())) return
+    if (editDirty) syncDraft(selected)
+    tab = next
   }
 
   function togglePerm(perm: ChannelPermission) {
@@ -77,6 +104,7 @@
       })
       roles = roles.map(r => r.id === updated.id ? { ...updated, member_count: r.member_count } : r)
       workspace.roles = roles
+      syncDraft(updated)
       workspace.toast('角色权限已保存', 'success')
     } catch (failure) { error = errorText(failure) }
     finally { busy = false }
@@ -96,7 +124,7 @@
       })
       roles = [created, ...roles]
       workspace.roles = roles
-      newName = ''
+      resetCreate()
       selectRole(created)
       workspace.toast(`角色「${created.name}」已创建`, 'success')
     } catch (failure) { error = errorText(failure) }
@@ -132,25 +160,34 @@
       await setUserRoles(userId, nextIds)
       await workspace.syncLists()
       await load()
-    } catch (failure) { error = errorText(failure) }
+      workspace.toast('已保存', 'success')
+    } catch (failure) {
+      error = errorText(failure)
+      workspace.toast(error, 'error')
+    }
     finally { busy = false }
   }
 </script>
 
-<div class="settings-section-stack">
-  <p class="muted">类似 Discord 的角色与权限体系：先定义角色全局默认权限，再在各「频道设置 → 权限」中按角色或成员进行三态覆写（允许 / 继承 / 拒绝）。</p>
+<div class="settings-stack">
+  <p class="muted">定义角色的默认权限，然后到「频道覆盖」为特定频道设置允许、继承或拒绝</p>
   {#if error}<p class="form-error" role="alert">{error}</p>{/if}
 
-  <form class="row-between manage-card" style="gap: 8px;" onsubmit={addRole}>
-    <input bind:value={newName} maxlength={60} placeholder="新建角色名，如：核心开发 / 测试 / 访客" style="flex: 1;" />
-    <input type="color" bind:value={newColor} title="角色颜色" style="width: 38px; height: 32px; padding: 2px;" />
-    <button type="submit" class="button primary compact" disabled={busy || !newName.trim()}><Plus size={13} /> 创建角色</button>
-  </form>
+  <SettingsSection title="创建角色">
+    <form bind:this={createForm} class="stack-form" onsubmit={addRole}>
+      <div class="form-row two">
+        <label>角色名称<input bind:value={newName} maxlength={60} required placeholder="例如：核心开发" /></label>
+        <label>角色颜色<input type="color" bind:value={newColor} title="角色颜色" /></label>
+      </div>
+      <SaveBar {workspace} dirty={createDirty} {busy} canSave={Boolean(newName.trim())}
+        onSave={() => createForm.requestSubmit()} onReset={resetCreate} />
+    </form>
+  </SettingsSection>
 
   <div class="roles-grid">
     <aside class="roles-list">
       {#each roles as role (role.id)}
-        <button type="button" class="role-item" class:active={selected?.id === role.id} onclick={() => selectRole(role)}>
+        <button type="button" class="role-item" class:active={selected?.id === role.id} onclick={() => void pickRole(role)}>
           <span class="role-dot" style={role.color ? `background:${role.color}` : ''}></span>
           <span class="truncate">{role.name}</span>
           {#if !role.is_default}<small>{role.member_count}</small>{/if}
@@ -167,8 +204,8 @@
           </div>
           <div class="row-between" style="gap: 6px;">
             {#if !selected.is_default}
-              <button type="button" class="button quiet compact" class:primary={tab === 'perms'} onclick={() => { tab = 'perms' }}>权限</button>
-              <button type="button" class="button quiet compact" class:primary={tab === 'members'} onclick={() => { tab = 'members' }}>
+              <button type="button" class="button quiet compact" class:primary={tab === 'perms'} onclick={() => void pickTab('perms')}>权限</button>
+              <button type="button" class="button quiet compact" class:primary={tab === 'members'} onclick={() => void pickTab('members')}>
                 <Users size={12} /> 成员 ({selected.member_count})
               </button>
               <button type="button" class="icon-button danger-on-hover" disabled={busy} onclick={() => void removeRole(selected)} title="删除角色">
@@ -196,29 +233,26 @@
 
           <div class="perm-list">
             {#each PERM_LABELS as item (item.key)}
-              <label class="toggle-row">
-                <span class="toggle-label">
-                  <span><strong>{item.label}</strong><small>{item.hint}</small></span>
-                </span>
+              <SettingRow label={item.label} hint={item.hint}>
                 <input type="checkbox" checked={editPerms.includes(item.key)} onchange={() => togglePerm(item.key)} />
-              </label>
+              </SettingRow>
             {/each}
           </div>
 
-          <div class="dialog-actions">
-            <button type="button" class="button primary" disabled={busy} onclick={() => void saveRole()}>保存角色权限</button>
-          </div>
+          <SaveBar {workspace} dirty={editDirty} {busy} onSave={() => void saveRole()} onReset={() => syncDraft(selected)} />
         {:else}
           <div class="manage-list">
             {#each humans as person (person.id)}
               {@const hasIt = (person.roles ?? []).some(r => r.id === selected.id)}
-              <label class="toggle-row">
-                <span class="toggle-label">
+              <SettingRow label={person.display_name} hint={'@' + person.username}>
+                {#snippet icon()}
                   <Avatar user={person} size={26} online={person.online} />
-                  <span><strong>{person.display_name}</strong><small>@{person.username}</small></span>
-                </span>
-                <input type="checkbox" checked={hasIt} disabled={busy} onchange={() => void toggleMemberRole(person.id, hasIt)} />
-              </label>
+                {/snippet}
+                <input type="checkbox" checked={hasIt} disabled={busy} onchange={(event) => {
+                  event.currentTarget.checked = hasIt
+                  void toggleMemberRole(person.id, hasIt)
+                }} />
+              </SettingRow>
             {/each}
           </div>
         {/if}

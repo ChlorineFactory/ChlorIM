@@ -37,7 +37,8 @@
     })
   })
 
-  function begin(bot: Bot | 'new', preset?: BotTemplate) {
+  async function begin(bot: Bot | 'new', preset?: BotTemplate) {
+    if (!await workspace.canLeaveSettings()) return
     form = bot
     template = preset
     credentials = null
@@ -136,7 +137,7 @@
   }
 </script>
 
-<div class="settings-section-stack">
+<div class="settings-stack">
   <div class="manager-toolbar">
     <span><BotIcon size={16} /> 共 {bots.length} 个 Bot / Agent</span>
     <button class="button primary" type="button" disabled={busy} onclick={() => begin('new')}>
@@ -191,7 +192,7 @@
 
   {#if form}
     {#key form === 'new' ? 'new-' + (template?.id ?? 'blank') : form.user_id}
-      <BotEditor initial={form === 'new' ? undefined : form} {template} isAdmin={Boolean(workspace.user?.is_admin)} {providers} folders={workspace.workspaces} rooms={visibleRooms}
+      <BotEditor {workspace} initial={form === 'new' ? undefined : form} {template} isAdmin={Boolean(workspace.user?.is_admin)} {providers} folders={workspace.workspaces} rooms={visibleRooms}
         close={() => { form = null; template = undefined }} {saved} />
     {/key}
   {/if}

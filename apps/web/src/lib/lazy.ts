@@ -1,5 +1,6 @@
 import type { Component } from 'svelte'
-import type { RightPanelMode, SettingsTab } from '$lib/stores/workspace.svelte'
+import type { RightPanelMode } from '$lib/stores/workspace.svelte'
+import type { SettingsTab } from '$lib/settings-registry'
 
 /**
  * 首屏分包：这些重型视图只在真正打开时才加载。
@@ -61,6 +62,7 @@ const panelLoaders: Record<SettingsTab, Lazy<PanelModule>> = {
   profile: lazy(() => import('$lib/dialogs/Profile.svelte') as Promise<PanelModule>),
   security: lazy(() => import('$lib/dialogs/Security.svelte') as Promise<PanelModule>),
   appearance: lazy(() => import('$lib/dialogs/Appearance.svelte') as Promise<PanelModule>),
+  notifications: lazy(() => import('$lib/dialogs/Notifications.svelte') as Promise<PanelModule>),
   bots: lazy(() => import('$lib/dialogs/Bots.svelte') as Promise<PanelModule>),
   providers: lazy(() => import('$lib/dialogs/Providers.svelte') as Promise<PanelModule>),
   members: lazy(() => import('$lib/dialogs/MembersInvites.svelte') as Promise<PanelModule>),
@@ -68,9 +70,9 @@ const panelLoaders: Record<SettingsTab, Lazy<PanelModule>> = {
   automations: lazy(() => import('$lib/dialogs/Automations.svelte') as Promise<PanelModule>),
   ops: lazy(() => import('$lib/dialogs/OpsMonitor.svelte') as Promise<PanelModule>),
   skills: lazy(() => import('$lib/dialogs/Skills.svelte') as Promise<PanelModule>),
-  governance: lazy(() => import('$lib/dialogs/Governance.svelte') as Promise<PanelModule>),
+  usage: lazy(() => import('$lib/dialogs/Usage.svelte') as Promise<PanelModule>),
   im_bridges: lazy(() => import('$lib/dialogs/ImBridges.svelte') as Promise<PanelModule>),
-  roles: lazy(() => import('$lib/dialogs/Roles.svelte') as Promise<PanelModule>),
+  roles: lazy(() => import('$lib/dialogs/Permissions.svelte') as Promise<PanelModule>),
 }
 
 export function loadSettingsPanel(tab: SettingsTab, tick = 0): Promise<PanelModule> {

@@ -9,6 +9,8 @@
   import { api, copyText, errorText, remove } from '$lib/api'
   import { formatStamp } from '$lib/format'
   import Avatar from '$lib/components/Avatar.svelte'
+  import SaveBar from '$lib/components/settings/SaveBar.svelte'
+  import SettingsSection from '$lib/components/settings/SettingsSection.svelte'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
   let { workspace }: { workspace: Workspace } = $props()
@@ -23,6 +25,21 @@
 
   let resetTarget = $state<Member | null>(null)
   let resetPassword = $state('')
+  let inviteForm: HTMLFormElement
+  let resetForm = $state<HTMLFormElement>()
+  const inviteDirty = $derived(maxUses !== 5 || Boolean(expiry) || inviteRoleIds.length > 0)
+
+  function clearInvite() {
+    maxUses = 5
+    expiry = ''
+    inviteRoleIds = []
+    error = ''
+  }
+
+  function closeReset() {
+    resetTarget = null
+    resetPassword = ''
+  }
 
   const humans = $derived(workspace.allMembers.filter(member => member.kind === 'human'))
 
@@ -44,7 +61,7 @@
       })
       const invite = await api('/invites', inviteSchema, 'POST', input)
       invites = [invite, ...invites]
-      inviteRoleIds = []
+      clearInvite()
       workspace.toast('已生成邀请码', 'success')
     })
   }
@@ -93,21 +110,16 @@
       await api(`/admin/users/${resetTarget!.id}/reset-password`, okResponseSchema, 'POST',
         adminResetPasswordSchema.parse({ new_password: resetPassword }))
       workspace.toast(`已重置 ${resetTarget!.display_name} 的密码并下线旧设备`, 'success')
-      resetTarget = null
-      resetPassword = ''
+      closeReset()
     })
   }
 </script>
 
-<div class="settings-section-stack">
+<div class="settings-stack">
   {#if error}<p class="form-error" role="alert">{error}</p>{/if}
 
-  <section class="settings-card">
-    <div class="settings-card-head">
-      <h3>邀请好友加入</h3>
-      <p class="muted">生成邀请码或直接发注册链接给朋友，点开即可自动填入邀请码。</p>
-    </div>
-    <form class="stack-form" onsubmit={createInvite}>
+  <SettingsSection title="邀请好友加入" description="生成邀请码或注册链接，打开链接时自动填入邀请码">
+    <form bind:this={inviteForm} class="stack-form" onsubmit={createInvite}>
       <div class="form-row two">
         <label>可用次数<input type="number" bind:value={maxUses} min="1" max="1000" step="1" required /></label>
         <label>过期时间（可选）<input type="datetime-local" bind:value={expiry} /></label>
@@ -123,7 +135,11 @@
           {/each}
         </div>
       {/if}
-      <button class="button primary self-start" type="submit" disabled={busy}><Plus size={15} /> 生成邀请码</button>
+      {#if inviteDirty}
+        <SaveBar {workspace} dirty={inviteDirty} {busy} onSave={() => inviteForm.requestSubmit()} onReset={clearInvite} />
+      {:else}
+        <button class="button primary self-start" type="submit" disabled={busy}><Plus size={15} /> 生成邀请码</button>
+      {/if}
     </form>
 
     <div class="manage-list">
@@ -147,24 +163,17 @@
         <p class="muted">暂无邀请码。</p>
       {/each}
     </div>
-  </section>
+  </SettingsSection>
 
-  <section class="settings-card">
-    <div class="settings-card-head">
-      <h3>人类成员管理（{humans.length}）</h3>
-      <p class="muted">支持升降管理员、停用/恢复账号，以及帮忘密码的好友重置密码。</p>
-    </div>
+  <SettingsSection title={`人类成员管理（${humans.length}）`} description="管理成员的管理员权限、账号状态和密码">
 
     {#if resetTarget}
-      <form class="editor-card stack-form" onsubmit={submitReset}>
+      <form bind:this={resetForm} class="editor-card stack-form" onsubmit={submitReset}>
         <h3>为 {resetTarget.display_name}（@{resetTarget.username}）设置新密码</h3>
         <label>新密码（至少 8 位）
           <input type="password" bind:value={resetPassword} required minlength={8} maxlength={256} autocomplete="new-password" />
         </label>
-        <div class="dialog-actions">
-          <button type="button" class="button quiet" onclick={() => { resetTarget = null; resetPassword = '' }}>取消</button>
-          <button type="submit" class="button primary" disabled={busy}>确认重置</button>
-        </div>
+        <SaveBar {workspace} dirty={Boolean(resetPassword)} {busy} onSave={() => resetForm?.requestSubmit()} onReset={closeReset} />
       </form>
     {/if}
 
@@ -206,5 +215,5 @@
         </article>
       {/each}
     </div>
-  </section>
+  </SettingsSection>
 </div>

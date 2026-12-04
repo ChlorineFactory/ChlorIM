@@ -4,6 +4,7 @@
   import { providerCreateSchema, providerListSchema, providerPatchSchema, providerSchema, providerTestResponseSchema, providerTypeSchema } from '@chiorim/shared'
   import type { CreateProviderRequest, Provider } from '@chiorim/shared'
   import { api, errorText, remove } from '$lib/api'
+  import SaveBar from '$lib/components/settings/SaveBar.svelte'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
   let { workspace, admin }: { workspace: Workspace; admin: boolean } = $props()
@@ -20,7 +21,14 @@
   let picked = $state<string[]>([])
   let busy = $state(false)
   let error = $state('')
+  let form = $state<HTMLFormElement>()
+  let savedValues = $state('')
+  const dirty = $derived(formValues() !== savedValues)
   const parsedModels = $derived([...new Set(models.split(/[,\n]/).map(model => model.trim()).filter(Boolean))])
+
+  function formValues() {
+    return JSON.stringify([type, name, base, key, clearKey, models, hermes])
+  }
 
   async function action(task: () => Promise<unknown>) {
     busy = true
@@ -43,6 +51,11 @@
     found = []
     picked = []
     error = ''
+    savedValues = formValues()
+  }
+
+  async function switchEditor(provider: Provider | 'new') {
+    if (await workspace.canLeaveSettings()) edit(provider)
   }
 
   async function save(event: SubmitEvent) {
@@ -96,11 +109,11 @@
   }
 </script>
 
-<div class="settings-section-stack">
+<div class="settings-stack">
   <div class="manager-toolbar">
     <span><Server size={16} /> 共 {providers.length} 个上游 Provider</span>
     {#if admin}
-      <button class="button primary" type="button" disabled={busy} onclick={() => edit('new')}>
+      <button class="button primary" type="button" disabled={busy} onclick={() => void switchEditor('new')}>
         <Plus size={15} /> 新增 Provider
       </button>
     {/if}
@@ -109,7 +122,7 @@
   {#if error}<p class="form-error" role="alert">{error}</p>{/if}
 
   {#if selected && admin}
-    <form class="stack-form editor-card" onsubmit={save}>
+    <form bind:this={form} class="stack-form editor-card" onsubmit={save}>
       <h3>{selected === 'new' ? '新增 Provider' : '编辑 ' + selected.name}</h3>
       <div class="form-row two">
         <label>名称<input bind:value={name} maxlength={100} required placeholder="例如：OpenRouter / 本地 Ollama / Hermes" /></label>
@@ -142,15 +155,12 @@
         </fieldset>
       {/if}
 
-      <div class="dialog-actions">
-        {#if selected !== 'new'}
-          <button class="button quiet push-right" type="button" disabled={busy} onclick={testConnection} title="测试已保存的配置">
-            <FlaskConical size={15} /> 测试连接并拉取模型
-          </button>
-        {/if}
-        <button class="button quiet" type="button" disabled={busy} onclick={() => edit(null)}>取消</button>
-        <button class="button primary" type="submit" disabled={busy}>保存</button>
-      </div>
+      {#if selected !== 'new'}
+        <button class="button quiet self-start" type="button" disabled={busy} onclick={testConnection} title="测试已保存的配置">
+          <FlaskConical size={15} /> 测试连接并拉取模型
+        </button>
+      {/if}
+      <SaveBar {workspace} {dirty} {busy} onSave={() => form?.requestSubmit()} onReset={() => edit(null)} />
     </form>
   {/if}
 
@@ -165,7 +175,7 @@
         {/if}
         {#if admin}
           <div class="row-actions">
-            <button class="button quiet compact" type="button" disabled={busy} onclick={() => edit(provider)}>编辑</button>
+            <button class="button quiet compact" type="button" disabled={busy} onclick={() => void switchEditor(provider)}>编辑</button>
             <button class="icon-button danger-on-hover" type="button" title="删除 Provider" aria-label={'删除 ' + provider.name}
               disabled={busy} onclick={() => void deleteProvider(provider)}><Trash2 size={15} /></button>
           </div>

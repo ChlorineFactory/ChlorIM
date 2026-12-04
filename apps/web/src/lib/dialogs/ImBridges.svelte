@@ -3,6 +3,7 @@
   import { Copy, Pause, Play, Plus, Send, Share2, Trash2 } from 'lucide-svelte'
   import type { ImBridge, ImPlatform } from '@chiorim/shared'
   import { copyText, createImBridge, deleteImBridge, errorText, listImBridges, testImBridge, updateImBridge } from '$lib/api'
+  import SaveBar from '$lib/components/settings/SaveBar.svelte'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
   let { workspace }: { workspace: Workspace } = $props()
@@ -22,6 +23,35 @@
   let verifyToken = $state('')
 
   const channels = $derived(workspace.channels.filter(c => c.type !== 'dm'))
+
+  let form = $state<HTMLFormElement>()
+  let original = $state('')
+  const dirty = $derived(formValues() !== original)
+
+  function formValues() {
+    return JSON.stringify([platform, name, channelId, botToken, chatId, webhookUrl, verifyToken])
+  }
+
+  function closeEditor() {
+    creating = false
+    error = ''
+    platform = 'telegram'
+    name = ''
+    channelId = channels.find(channel => channel.id === workspace.activeId)?.id ?? channels[0]?.id ?? ''
+    botToken = ''
+    chatId = ''
+    webhookUrl = ''
+    verifyToken = ''
+  }
+
+  async function toggleEditor() {
+    if (creating) {
+      if (await workspace.canLeaveSettings()) closeEditor()
+    } else {
+      original = formValues()
+      creating = true
+    }
+  }
 
   async function load() {
     loading = true
@@ -70,7 +100,8 @@
     try {
       const updated = await updateImBridge(item.id, { enabled: !item.enabled })
       items = items.map(b => b.id === item.id ? updated : b)
-    } catch (failure) { error = errorText(failure) }
+      workspace.toast('已保存', 'success')
+    } catch (failure) { error = errorText(failure); workspace.toast(error, 'error') }
     finally { busy = false }
   }
 
@@ -107,10 +138,10 @@
   }
 </script>
 
-<div class="settings-section-stack">
+<div class="settings-stack">
   <div class="row-between">
     <p class="muted">将 ChlorIM 频道与 Telegram Bot、飞书群机器人或 Discord Webhook 双向打通，出站推送消息与审批卡片，入站回复直接驱动 Agent。</p>
-    <button type="button" class="button primary" onclick={() => { creating = !creating }}>
+    <button type="button" class="button primary" disabled={busy} onclick={() => void toggleEditor()}>
       <Plus size={14} /> {creating ? '收起表单' : '新建桥接'}
     </button>
   </div>
@@ -118,7 +149,7 @@
   {#if error}<p class="form-error" role="alert">{error}</p>{/if}
 
   {#if creating}
-    <form class="stack-form manage-card" onsubmit={submit}>
+    <form bind:this={form} class="stack-form manage-card" onsubmit={submit}>
       <div class="form-row two">
         <label>桥接名称<input bind:value={name} required maxlength={100} placeholder="例如：Telegram 随身通知 / 飞书告警群" /></label>
         <label>外部平台
@@ -149,10 +180,7 @@
         <input bind:value={verifyToken} maxlength={256} placeholder="留空则不校验 Header / token 字段" />
       </label>
 
-      <div class="dialog-actions">
-        <button type="button" class="button quiet" onclick={() => { creating = false }}>取消</button>
-        <button type="submit" class="button primary" disabled={busy}>保存桥接</button>
-      </div>
+      <SaveBar {workspace} {dirty} {busy} onSave={() => form?.requestSubmit()} onReset={closeEditor} />
     </form>
   {/if}
 

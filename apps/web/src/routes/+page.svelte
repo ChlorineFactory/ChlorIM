@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { CheckCircle2, Info, MessageSquare, OctagonAlert, X } from 'lucide-svelte'
+  import { MessageSquare } from 'lucide-svelte'
   import Auth from '$lib/components/Auth.svelte'
   import ChatWorkspace from '$lib/components/ChatWorkspace.svelte'
   import Dialog from '$lib/components/Dialog.svelte'
+  import ToastStack from '$lib/components/ToastStack.svelte'
   import { Workspace } from '$lib/stores/workspace.svelte'
 
   const workspace = new Workspace()
@@ -64,16 +65,4 @@
   </Dialog>
 {/if}
 
-{#if workspace.toasts.length}
-  <div class="toast-stack" aria-live="polite">
-    {#each workspace.toasts as item (item.id)}
-      <div class="toast" class:success={item.kind === 'success'} class:error={item.kind === 'error'} role="status">
-        {#if item.kind === 'success'}<CheckCircle2 size={15} />
-        {:else if item.kind === 'error'}<OctagonAlert size={15} />
-        {:else}<Info size={15} />{/if}
-        <span>{item.text}</span>
-        <button type="button" class="icon-button" aria-label="关闭通知" onclick={() => workspace.dismissToast(item.id)}><X size={13} /></button>
-      </div>
-    {/each}
-  </div>
-{/if}
+{#if !workspace.settingsTab}<ToastStack {workspace} />{/if}

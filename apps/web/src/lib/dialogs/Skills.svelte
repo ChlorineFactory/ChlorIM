@@ -3,6 +3,7 @@
   import { Plus, Sparkles, Trash2 } from 'lucide-svelte'
   import type { Skill, SkillScope } from '@chiorim/shared'
   import { createSkill, deleteSkill, errorText, listSkills } from '$lib/api'
+  import SaveBar from '$lib/components/settings/SaveBar.svelte'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
   let { workspace }: { workspace: Workspace } = $props()
@@ -19,6 +20,34 @@
   let promptBody = $state('')
   let scope = $state<SkillScope>('global')
   let workspaceId = $state('')
+
+  let form = $state<HTMLFormElement>()
+  let original = $state('')
+  const dirty = $derived(formValues() !== original)
+
+  function formValues() {
+    return JSON.stringify([slug, name, description, promptBody, scope, workspaceId])
+  }
+
+  function closeEditor() {
+    creating = false
+    error = ''
+    slug = ''
+    name = ''
+    description = ''
+    promptBody = ''
+    scope = 'global'
+    workspaceId = workspace.workspaces[0]?.id ?? ''
+  }
+
+  async function toggleEditor() {
+    if (creating) {
+      if (await workspace.canLeaveSettings()) closeEditor()
+    } else {
+      original = formValues()
+      creating = true
+    }
+  }
 
   async function load() {
     loading = true
@@ -79,10 +108,10 @@
   }
 </script>
 
-<div class="settings-section-stack">
+<div class="settings-stack">
   <div class="row-between">
     <p class="muted">统一管理可复用 Skill 与提示词模板：自动注入工作区 Agent 上下文，并可在输入框输入 <code>/</code> 一键套用。</p>
-    <button type="button" class="button primary" onclick={() => { creating = !creating }}>
+    <button type="button" class="button primary" disabled={busy} onclick={() => void toggleEditor()}>
       <Plus size={14} /> {creating ? '收起表单' : '新建 Skill'}
     </button>
   </div>
@@ -90,7 +119,7 @@
   {#if error}<p class="form-error" role="alert">{error}</p>{/if}
 
   {#if creating}
-    <form class="stack-form manage-card" onsubmit={submit}>
+    <form bind:this={form} class="stack-form manage-card" onsubmit={submit}>
       <div class="form-row two">
         <label>斜杠标识（slug）
           <input bind:value={slug} required maxlength={64} placeholder="例如：pr-review / hotfix" spellcheck={false} />
@@ -122,10 +151,7 @@
       <label>模板正文（选择 <code>/{slug || 'slug'}</code> 时直接插入输入框）
         <textarea bind:value={promptBody} required rows="4" placeholder="例如：请从安全性、边界条件与性能三个维度审查以下改动，并给出可执行的修复代码："></textarea>
       </label>
-      <div class="dialog-actions">
-        <button type="button" class="button quiet" onclick={() => { creating = false }}>取消</button>
-        <button type="submit" class="button primary" disabled={busy}>保存 Skill</button>
-      </div>
+      <SaveBar {workspace} {dirty} {busy} onSave={() => form?.requestSubmit()} onReset={closeEditor} />
     </form>
   {/if}
 
