@@ -141,6 +141,10 @@ export class Workspace {
   settingsShowContent = $state(false)
   searchOpen = $state(false)
   searchChannelFilter = $state('')
+  searchInitialQuery = $state('')
+  quickSwitchOpen = $state(false)
+  shortcutsOpen = $state(false)
+  recentChannelIds = $state<string[]>([])
   confirmState = $state<ConfirmRequest | null>(null)
   toasts = $state<Toast[]>([])
 
@@ -194,6 +198,7 @@ export class Workspace {
   private confirmingSettingsLeave = false
   private pinsRequest = 0
   private filesRequest = 0
+  private floatingLayers: Array<() => void> = []
 
   /** persist=false 用于"跟随系统"解析结果：仅生效，不写回用户选择。 */
   setTheme(theme: 'dark' | 'light', persist = true) {
@@ -372,9 +377,23 @@ export class Workspace {
     if (url.href !== window.location.href) replaceState(url, page.state)
   }
 
-  openSearch(channelId = '') {
+  openSearch(channelId = '', query = '') {
     this.searchChannelFilter = channelId
+    this.searchInitialQuery = query
     this.searchOpen = true
+  }
+
+  registerFloatingLayer(close: () => void) {
+    this.floatingLayers.push(close)
+    return () => {
+      this.floatingLayers = this.floatingLayers.filter(item => item !== close)
+    }
+  }
+
+  closeFloatingLayer() {
+    const close = this.floatingLayers.at(-1)
+    close?.()
+    return Boolean(close)
   }
 
   async start() {
@@ -415,6 +434,10 @@ export class Workspace {
   }
 
   private enter(user: User) {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem('chior-recent-channels') ?? '[]')
+      this.recentChannelIds = Array.isArray(saved) ? [...new Set(saved.filter((id): id is string => typeof id === 'string'))].slice(0, 20) : []
+    } catch { this.recentChannelIds = [] }
     this.user = user
     this.phase = 'workspace'
     this.initialized = true
@@ -631,6 +654,10 @@ export class Workspace {
     this.rightMobileOpen = false
     this.clearSettings()
     this.searchOpen = false
+    this.quickSwitchOpen = false
+    this.shortcutsOpen = false
+    this.recentChannelIds = []
+    this.floatingLayers = []
     this.user = null
     this.attempts = 0
     this.sessionConfirmed = false
@@ -1038,6 +1065,8 @@ export class Workspace {
     this.pinsLoading = false
     this.filesLoading = false
     if (!id) return
+    this.recentChannelIds = [id, ...this.recentChannelIds.filter(item => item !== id)].slice(0, 20)
+    try { localStorage.setItem('chior-recent-channels', JSON.stringify(this.recentChannelIds)) } catch { /* optional */ }
     let saved: string | null = null
     try { saved = localStorage.getItem(`chior-right-mode:${id}`) } catch { /* Optional */ }
     const restore = RIGHT_PANEL_MODES.find(mode => mode === saved)

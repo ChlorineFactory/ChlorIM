@@ -20,6 +20,19 @@
     workspace.popoverUser = null
   }
 
+  $effect(() => {
+    if (!pop || !member) return
+    const release = workspace.registerFloatingLayer(close)
+    function dismissOutside(event: MouseEvent) {
+      if (event.target instanceof Element && !event.target.closest('.user-popover')) close()
+    }
+    window.addEventListener('click', dismissOutside)
+    return () => {
+      window.removeEventListener('click', dismissOutside)
+      release()
+    }
+  })
+
   async function startDm() {
     if (!member) return
     close()
@@ -33,11 +46,8 @@
   }
 </script>
 
-<svelte:window onclick={() => { if (pop) close() }} onkeydown={(e) => { if (pop && e.key === 'Escape') close() }} />
-
 {#if pop && member}
-  <div class="user-popover" style={`left:${left}px;top:${top}px`} role="dialog" aria-label="成员资料"
-    onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()} tabindex="-1">
+  <div class="user-popover" style={`left:${left}px;top:${top}px`} role="dialog" aria-label="成员资料" tabindex="-1">
     <div class="user-popover-head">
       <Avatar user={member} size={46} {online} status={member.presence_status} />
       <div class="user-popover-ident">

@@ -9,6 +9,8 @@
   import { copyText, errorText } from '$lib/api'
   import { shortPath } from '$lib/format'
   import { PRESENCE_META } from '$lib/presets'
+  import { isEditingTarget, matchesShortcut, shortcuts } from '$lib/shortcuts'
+  import { scopeKey } from '$lib/stores/workspace.svelte'
   import type { RightPanelMode, Workspace } from '$lib/stores/workspace.svelte'
   import Avatar from './Avatar.svelte'
   import Sidebar from './Sidebar.svelte'
@@ -23,7 +25,7 @@
   import UserPopover from './UserPopover.svelte'
   import {
     idlePrefetch, loadForwardModal, loadImageLightbox, loadPollModal, loadSearchModal,
-    loadSettingsCenter, warmIdle,
+    loadQuickSwitcher, loadSettingsCenter, loadShortcutsHelp, warmIdle,
   } from '$lib/lazy'
   import Dialog from './Dialog.svelte'
   import Menu from './Menu.svelte'
@@ -59,6 +61,8 @@
   let editingFolder = $state<FolderGroup | null>(null)
   let previewFile = $state<Attachment | null>(null)
   let drawer = $state(false)
+  let shell = $state<HTMLDivElement>()
+  let lastThreadReply: { channelId: string; threadId: string } | undefined
   let narrow = $state(false)
   let rightToggle = $state<HTMLButtonElement>()
   let mobileRightBack = $state<HTMLButtonElement>()
@@ -82,9 +86,11 @@
     onSettingsHash()
     media.addEventListener('change', syncWidth)
     window.addEventListener('hashchange', onSettingsHash)
+    window.addEventListener('keydown', onWorkspaceKey)
     return () => {
       media.removeEventListener('change', syncWidth)
       window.removeEventListener('hashchange', onSettingsHash)
+      window.removeEventListener('keydown', onWorkspaceKey)
     }
   })
 
@@ -154,6 +160,72 @@
     actionError = ''
     drawer = false
     modal = next
+  }
+
+  function switchChannel(direction: -1 | 1, unreadOnly: boolean) {
+    const ids = [...new Set(Array.from(shell?.querySelectorAll<HTMLElement>('[data-nav-channel]') ?? [], row => row.dataset.navChannel ?? ''))]
+    const active = ids.indexOf(workspace.activeId)
+    const from = active < 0 ? (direction === 1 ? -1 : ids.length) : active
+    const candidates = direction === 1 ? ids.slice(from + 1) : ids.slice(0, from).reverse()
+    const byId = new Map(workspace.channels.map(room => [room.id, room]))
+    const id = candidates.find(id => {
+      const room = byId.get(id)
+      return room && (!unreadOnly || (room.mention_count ?? 0) > 0 || (room.unread_count > 0 && !room.muted))
+    })
+    if (id) {
+      workspace.select(id)
+      drawer = false
+    }
+  }
+
+  function closeEscapeLayer() {
+    if (workspace.lightbox) { workspace.lightbox = null; return }
+    if (workspace.quickSwitchOpen) { workspace.quickSwitchOpen = false; return }
+    if (workspace.shortcutsOpen) { workspace.shortcutsOpen = false; return }
+    if (workspace.settingsTab) { void workspace.closeSettings(); return }
+    if (workspace.searchOpen) { workspace.searchOpen = false; return }
+    if (workspace.forwardIds) { workspace.forwardIds = null; return }
+    if (workspace.pollModalOpen) { workspace.pollModalOpen = false; return }
+    if (workspace.closeFloatingLayer()) return
+    if (drawer) { drawer = false; return }
+    if (openRight) {
+      if (channel && thread && workspace.replyingTo[scopeKey(channel.id, thread)]) lastThreadReply = { channelId: channel.id, threadId: thread }
+      closeRight()
+      return
+    }
+    if (channel) {
+      if (lastThreadReply?.channelId === channel.id) {
+        workspace.setReply(channel.id, lastThreadReply.threadId, null)
+        lastThreadReply = undefined
+      } else {
+        workspace.setReply(channel.id, null, null)
+      }
+    }
+  }
+
+  function onWorkspaceKey(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing) return
+    if (workspace.quickSwitchOpen && matchesShortcut(event, shortcuts.quickSwitch)) {
+      event.preventDefault()
+      workspace.quickSwitchOpen = false
+      return
+    }
+    if (document.querySelector('dialog[open]') || workspace.lightbox && !matchesShortcut(event, shortcuts.escape)) return
+    if (matchesShortcut(event, shortcuts.escape)) {
+      event.preventDefault()
+      closeEscapeLayer()
+    } else if (matchesShortcut(event, shortcuts.quickSwitch)) {
+      event.preventDefault()
+      drawer = false
+      workspace.quickSwitchOpen = !workspace.quickSwitchOpen
+    } else if (matchesShortcut(event, shortcuts.help) && !isEditingTarget(event.target)) {
+      event.preventDefault()
+      workspace.shortcutsOpen = true
+    } else if (matchesShortcut(event, shortcuts.previousUnread) || matchesShortcut(event, shortcuts.nextUnread)
+      || matchesShortcut(event, shortcuts.previous) || matchesShortcut(event, shortcuts.next)) {
+      event.preventDefault()
+      switchChannel(event.key === shortcuts.previous.key ? -1 : 1, event.shiftKey)
+    }
   }
   function closeModal() { modal = null; previewFile = null; editingFolder = null; targetFolderId = ''; actionError = '' }
   function openMember(id: string) { memberId = id; openModal('member') }
@@ -236,7 +308,7 @@
   }
 </script>
 
-<div class="discord-shell" class:right-hidden={!workspace.rightOpen} class:has-thread={showingSpecialRight} class:has-workbench={showingWorkbench}>
+<div class="discord-shell" bind:this={shell} class:right-hidden={!workspace.rightOpen} class:has-thread={showingSpecialRight} class:has-workbench={showingWorkbench}>
   <Sidebar {workspace} open={drawer} blocked={narrow && openRight} close={() => { drawer = false }}
     openNewFolder={() => openModal('new-folder')}
     {openEditFolder}
@@ -462,6 +534,36 @@
       <span>搜索加载失败</span>
       <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
       <button type="button" class="button quiet compact" onclick={() => { workspace.searchOpen = false }}>关闭</button>
+    </div></div>
+  {/await}
+{/if}
+
+{#if workspace.quickSwitchOpen}
+  {#await loadQuickSwitcher(lazyRetry)}
+    <div class="lazy-overlay"><div class="lazy-card modal-size" role="status">正在加载快速切换…</div></div>
+  {:then m}
+    {@const QuickSwitcher = m.default}
+    <QuickSwitcher {workspace} close={() => { workspace.quickSwitchOpen = false }} />
+  {:catch}
+    <div class="lazy-overlay"><div class="lazy-card modal-size">
+      <span>快速切换加载失败</span>
+      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
+      <button type="button" class="button quiet compact" onclick={() => { workspace.quickSwitchOpen = false }}>关闭</button>
+    </div></div>
+  {/await}
+{/if}
+
+{#if workspace.shortcutsOpen}
+  {#await loadShortcutsHelp(lazyRetry)}
+    <div class="lazy-overlay"><div class="lazy-card modal-size" role="status">正在加载快捷键…</div></div>
+  {:then m}
+    {@const ShortcutsHelp = m.default}
+    <ShortcutsHelp close={() => { workspace.shortcutsOpen = false }} />
+  {:catch}
+    <div class="lazy-overlay"><div class="lazy-card modal-size">
+      <span>快捷键加载失败</span>
+      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
+      <button type="button" class="button quiet compact" onclick={() => { workspace.shortcutsOpen = false }}>关闭</button>
     </div></div>
   {/await}
 {/if}

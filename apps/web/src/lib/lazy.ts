@@ -31,6 +31,8 @@ function lazy<T>(loader: () => Promise<T>): Lazy<T> {
 /* ---- 顶层重型视图 ---- */
 export const loadSettingsCenter = lazy(() => import('$lib/dialogs/SettingsCenter.svelte'))
 export const loadSearchModal = lazy(() => import('$lib/components/SearchModal.svelte'))
+export const loadQuickSwitcher = lazy(() => import('$lib/components/QuickSwitcher.svelte'))
+export const loadShortcutsHelp = lazy(() => import('$lib/components/ShortcutsHelp.svelte'))
 export const loadForwardModal = lazy(() => import('$lib/components/ForwardModal.svelte'))
 export const loadPollModal = lazy(() => import('$lib/components/PollModal.svelte'))
 export const loadImageLightbox = lazy(() => import('$lib/components/ImageLightbox.svelte'))

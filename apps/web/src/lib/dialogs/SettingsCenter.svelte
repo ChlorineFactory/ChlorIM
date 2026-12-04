@@ -5,6 +5,7 @@
   import { loadSettingsPanel } from '$lib/lazy'
   import ToastStack from '$lib/components/ToastStack.svelte'
   import { SETTINGS, SETTINGS_GROUPS } from '$lib/settings-registry'
+  import { isEditingTarget, matchesShortcut, shortcuts } from '$lib/shortcuts'
   import type { SettingsTab } from '$lib/settings-registry'
 
   let { workspace }: { workspace: Workspace } = $props()
@@ -80,13 +81,12 @@
 
   function onKeydown(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing) return
-    if (event.key === 'Escape') {
+    if (matchesShortcut(event, shortcuts.escape)) {
       event.stopPropagation()
       cancel(event)
       return
     }
-    if (event.key === '/' && !compact && !(event.target instanceof Element &&
-      event.target.closest('input, textarea, select, [contenteditable]'))) {
+    if (matchesShortcut(event, shortcuts.focusSettings) && !compact && !isEditingTarget(event.target)) {
       event.preventDefault()
       searchInput.focus()
     }

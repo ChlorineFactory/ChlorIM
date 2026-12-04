@@ -312,9 +312,10 @@ code, pre { font-family: var(--mono); }
 .nav-room:hover { background: var(--hover); color: var(--text); }
 .nav-room.active { background: var(--active); color: var(--text); font-weight: 620; }
 .nav-room.active .nav-room-icon { color: var(--accent-text); }
-.nav-room.has-unread:not(.active) { color: var(--text); font-weight: 680; }
-.nav-room.is-muted { opacity: .52; }
-.muted-icon { color: var(--dim); flex: none; }
+.nav-room.has-unread .nav-room-name { color: var(--text); font-weight: 680; }
+.nav-room.is-muted, .nav-room.is-muted .nav-room-name { color: var(--muted); }
+.muted-icon { display: inline-flex; color: var(--muted); flex: none; }
+.unread-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); }
 .dm-room { min-height: 36px; gap: 8px; }
 .dm-meta { flex: 1; min-width: 0; display: grid; line-height: 1.22; }
 .dm-meta small { font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

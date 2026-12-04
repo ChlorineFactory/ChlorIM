@@ -12,19 +12,9 @@
 
   onMount(() => {
     void workspace.start()
-    const onKey = (event: KeyboardEvent) => {
-      if (workspace.phase !== 'workspace') return
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault()
-        if (workspace.searchOpen) workspace.searchOpen = false
-        else workspace.openSearch()
-      }
-    }
     const onPageHide = () => { void workspace.flushDeferredDeletes() }
-    window.addEventListener('keydown', onKey)
     window.addEventListener('pagehide', onPageHide)
     return () => {
-      window.removeEventListener('keydown', onKey)
       window.removeEventListener('pagehide', onPageHide)
       workspace.dispose()
     }

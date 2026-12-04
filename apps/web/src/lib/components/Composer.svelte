@@ -7,6 +7,7 @@
   import { formatSize, formatStamp, imageMime } from '$lib/format'
   import { SLASH_COMMANDS } from '$lib/presets'
   import type { SlashCommandItem } from '$lib/presets'
+  import { matchesShortcut, shortcuts } from '$lib/shortcuts'
   import { scopeKey } from '$lib/stores/workspace.svelte'
   import type { Workspace } from '$lib/stores/workspace.svelte'
   import Avatar from './Avatar.svelte'
@@ -46,6 +47,8 @@
   let scheduleAt = $state('')
   let scheduledList = $state<ScheduledMessage[]>([])
   let scheduleBusy = $state(false)
+
+  $effect(() => scheduleOpen ? workspace.registerFloatingLayer(() => { scheduleOpen = false }) : undefined)
 
   type SlashMenuEntry = SlashCommandItem & { isSkill?: boolean }
   const activeWsId = $derived(workspace.active?.workspace_id ?? null)
@@ -189,28 +192,25 @@
 
   function keydown(event: KeyboardEvent) {
     if (event.isComposing || composing || event.keyCode === 229) return
-    const enter = event.key === 'Enter' && !event.shiftKey && !event.altKey
-    const modifier = event.ctrlKey || event.metaKey
+    const enter = matchesShortcut(event, shortcuts.send)
     if (menuCount > 0) {
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (matchesShortcut(event, shortcuts.selectNext) || matchesShortcut(event, shortcuts.selectPrevious)) {
         event.preventDefault()
         highlighted = (selected + (event.key === 'ArrowDown' ? 1 : -1) + menuCount) % menuCount
         return
       }
-      if ((enter && !modifier) || event.key === 'Tab') {
+      if (enter || event.key === 'Tab') {
         event.preventDefault()
         if (slashItems.length) void chooseSlash(slashItems[selected])
         else if (matches.length) void chooseMention(matches[selected])
         return
       }
-      if (event.key === 'Escape') { event.preventDefault(); dismissed = draft.text; return }
+      if (matchesShortcut(event, shortcuts.escape)) { event.preventDefault(); dismissed = draft.text; return }
     }
-    if (event.key === 'Escape' && reply) {
+    if ((enter && workspace.enterSends) || matchesShortcut(event, shortcuts.sendWithModifier)) {
       event.preventDefault()
-      workspace.setReply(channel, thread, null)
-      return
+      void send()
     }
-    if (enter && (workspace.enterSends || modifier)) { event.preventDefault(); void send() }
   }
 
   async function insertPrefix(symbol: '@' | '/') {

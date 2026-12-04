@@ -12,13 +12,13 @@
 
   let { workspace, close }: { workspace: Workspace; close: () => void } = $props()
 
-  let query = $state('')
+  let query = $state(untrack(() => workspace.searchInitialQuery))
   let channelFilter = $state(untrack(() => workspace.searchChannelFilter))
   let fromFilter = $state('')
   let hasFilter = $state<SearchHasFilter | ''>('')
   let dateRange = $state<'' | '24h' | '7d' | '30d'>('')
   let onlyFiles = $state(false)
-  let tab = $state<'jump' | 'messages'>(untrack(() => workspace.searchChannelFilter ? 'messages' : 'jump'))
+  let tab = $state<'jump' | 'messages'>(untrack(() => workspace.searchChannelFilter || workspace.searchInitialQuery ? 'messages' : 'jump'))
   let hits = $state<SearchHit[]>([])
   let loading = $state(false)
   let error = $state('')

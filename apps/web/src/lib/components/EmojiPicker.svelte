@@ -18,6 +18,8 @@
     onClose: () => void
   } = $props()
 
+  $effect(() => workspace.registerFloatingLayer(onClose))
+
   const GROUPS: Array<{ id: string; label: string; items: Array<{ e: string; k: string }> }> = [
     {
       id: 'recent',

@@ -8,6 +8,7 @@
   import { api, copyText } from '$lib/api'
   import { shortPath } from '$lib/format'
   import { PRESENCE_META } from '$lib/presets'
+  import { shortcuts } from '$lib/shortcuts'
   import type { Workspace } from '$lib/stores/workspace.svelte'
   import RoomIcon from './RoomIcon.svelte'
   import Avatar from './Avatar.svelte'
@@ -24,7 +25,17 @@
     openGroupDmPicker: () => void
   } = $props()
 
-  let collapsed = $state<Record<string, boolean>>({})
+  let collapsed = $state(loadCollapsed())
+
+  function loadCollapsed(): Record<string, boolean> {
+    try {
+      const value: unknown = JSON.parse(localStorage.getItem('chior-collapsed-folders') ?? '{}')
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        return Object.fromEntries(Object.entries(value).filter(([, collapsed]) => collapsed === true))
+      }
+    } catch { /* optional */ }
+    return {}
+  }
   let dmOpen = $state(true)
   let archivedOpen = $state(false)
   let onlyUnread = $state(false)
@@ -81,13 +92,17 @@
   }
 
   function toggleFolder(id: string) {
-    collapsed[id] = !collapsed[id]
+    if (collapsed[id]) delete collapsed[id]
+    else collapsed[id] = true
+    try { localStorage.setItem('chior-collapsed-folders', JSON.stringify(collapsed)) } catch { /* optional */ }
   }
 
   function go(channel: Channel) {
     workspace.select(channel.id)
     close()
   }
+
+  $effect(() => statusMenu ? workspace.registerFloatingLayer(() => { statusMenu = false }) : undefined)
 
   function toggleStatusMenu() {
     statusDraft = workspace.user?.status_text ?? ''
@@ -121,6 +136,17 @@
   {/if}
 {/snippet}
 
+{#snippet unreadIndicator(room: Channel)}
+  {#if room.muted}
+    <span class="muted-icon" title="频道已静音" role="img" aria-label="频道已静音"><BellOff size={12} /></span>
+  {/if}
+  {#if (room.mention_count ?? 0) > 0}
+    <span class="mention-badge" aria-label={`${room.mention_count} 条提及`}>@{(room.mention_count ?? 0) > 99 ? '99+' : room.mention_count}</span>
+  {:else if room.unread_count > 0 && !room.muted}
+    <span class="unread-dot" role="img" aria-label="有未读消息" title="有未读消息"></span>
+  {/if}
+{/snippet}
+
 <aside class="sidebar" class:drawer-open={open} inert={blocked} aria-label="频道与文件夹">
   <header class="workspace-brand">
     <div class="brand-lockup">
@@ -141,10 +167,10 @@
   </header>
 
   <div class="sidebar-search">
-    <button type="button" class="quick-jump" onclick={() => { close(); workspace.openSearch() }}>
+    <button type="button" class="quick-jump" onclick={() => { close(); workspace.quickSwitchOpen = true }}>
       <Search size={13} />
-      <span>搜索消息或频道…</span>
-      <kbd>⌘K</kbd>
+      <span>快速切换</span>
+      <kbd title={shortcuts.quickSwitch.label}>{shortcuts.quickSwitch.label.split(' / ')[0]}</kbd>
     </button>
     <button type="button" class="nav-room inbox-nav-btn" class:active={workspace.rightOpen && workspace.rightMode === 'inbox'}
       onclick={() => { close(); workspace.openRightPanel('inbox') }}>
@@ -173,8 +199,8 @@
         </div>
         {#each starredRooms as room (room.id)}
           <button class="nav-room" class:active={workspace.activeId === room.id}
-            class:has-unread={room.unread_count > 0 && !room.muted} class:is-muted={room.muted}
-            type="button" onclick={() => go(room)}>
+            class:has-unread={(room.mention_count ?? 0) > 0 || room.unread_count > 0 && !room.muted} class:is-muted={room.muted}
+            type="button" data-nav-channel={room.id} onclick={() => go(room)}>
             <span class="nav-room-icon"><RoomIcon type={room.type} /></span>
             <span class="nav-room-main">
               <span class="nav-room-label">
@@ -182,11 +208,7 @@
                 {@render draftIndicator(room.id)}
               </span>
             </span>
-            {#if (room.mention_count ?? 0) > 0}
-              <span class="mention-badge">@{room.mention_count}</span>
-            {:else if room.unread_count > 0 && !room.muted}
-              <span class="unread">{room.unread_count > 99 ? '99+' : room.unread_count}</span>
-            {/if}
+            {@render unreadIndicator(room)}
           </button>
         {/each}
       </section>
@@ -197,7 +219,7 @@
       {@const unread = workspace.folderUnread(folder.id)}
       <section class="nav-group folder-group">
         <div class="nav-heading folder-head">
-          <button type="button" class="cat-toggle" onclick={() => toggleFolder(folder.id)}
+          <button type="button" class="cat-toggle" onclick={() => toggleFolder(folder.id)} aria-expanded={isOpen}
             title={folder.work_dir ? `${folder.name} · ${folder.work_dir}` : folder.name}>
             {#if isOpen}<ChevronDown size={12} />{:else}<ChevronRight size={12} />{/if}
             {#if folder.work_dir}
@@ -248,8 +270,8 @@
 
           {#each rooms as room (room.id)}
             <button class="nav-room" class:active={workspace.activeId === room.id}
-              class:has-unread={room.unread_count > 0 && !room.muted} class:is-muted={room.muted}
-              type="button" aria-current={workspace.activeId === room.id ? 'page' : undefined}
+              class:has-unread={(room.mention_count ?? 0) > 0 || room.unread_count > 0 && !room.muted} class:is-muted={room.muted}
+              type="button" data-nav-channel={room.id} aria-current={workspace.activeId === room.id ? 'page' : undefined}
               title={room.effective_work_dir ? `#${room.name} · 📁 ${room.effective_work_dir}` : `#${room.name}`}
               onclick={() => go(room)}>
               <span class="nav-room-icon"><RoomIcon type={room.type} /></span>
@@ -260,12 +282,7 @@
                 </span>
                 {#if room.work_dir}<small class="sub-dir-tag">{room.work_dir}</small>{/if}
               </span>
-              {#if room.muted}<BellOff size={12} class="muted-icon" />{/if}
-              {#if (room.mention_count ?? 0) > 0}
-                <span class="mention-badge">@{room.mention_count}</span>
-              {:else if room.unread_count > 0 && !room.muted}
-                <span class="unread">{room.unread_count > 99 ? '99+' : room.unread_count}</span>
-              {/if}
+              {@render unreadIndicator(room)}
             </button>
           {:else}
             <button class="nav-room empty-dm" type="button" onclick={() => { close(); openNewChannel(folder.id) }}>
@@ -307,8 +324,8 @@
           {@const peerMember = workspace.allMembers.find(member => member.id === room.dm_peer?.id)}
           {@const peer = peerMember ?? room.dm_peer}
           <button class="nav-room dm-room" class:active={workspace.activeId === room.id}
-            class:has-unread={room.unread_count > 0 && !room.muted} class:is-muted={room.muted}
-            type="button" aria-current={workspace.activeId === room.id ? 'page' : undefined} onclick={() => go(room)}>
+            class:has-unread={(room.mention_count ?? 0) > 0 || room.unread_count > 0 && !room.muted} class:is-muted={room.muted}
+            type="button" data-nav-channel={room.id} aria-current={workspace.activeId === room.id ? 'page' : undefined} onclick={() => go(room)}>
             {#if peer}
               <Avatar user={peer} size={24} online={workspace.presence[peer.id]?.online ?? workspace.directory[peer.id]?.online ?? false}
                 status={peer.presence_status} />
@@ -329,9 +346,7 @@
               {/if}
             </span>
             {#if peer?.kind === 'bot'}<span class="bot-tag">{peerMember?.bot?.mode === 'provider' ? 'BOT' : 'AGENT'}</span>{/if}
-            {#if room.unread_count > 0 && !room.muted}
-              <span class="unread">{room.unread_count > 99 ? '99+' : room.unread_count}</span>
-            {/if}
+            {@render unreadIndicator(room)}
           </button>
         {/each}
 
@@ -365,12 +380,13 @@
         </div>
         {#if archivedOpen}
           {#each archivedRooms as room (room.id)}
-            <button class="nav-room is-muted" class:active={workspace.activeId === room.id} type="button" onclick={() => go(room)}>
+            <button class="nav-room is-muted" class:active={workspace.activeId === room.id} class:has-unread={room.unread_count > 0 && !room.muted} type="button" data-nav-channel={room.id} onclick={() => go(room)}>
               <span class="nav-room-icon"><RoomIcon type={room.type} /></span>
               <span class="nav-room-label">
                 <span class="nav-room-name">{room.name}</span>
                 {@render draftIndicator(room.id)}
               </span>
+              {@render unreadIndicator(room)}
             </button>
           {/each}
         {/if}
