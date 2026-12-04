@@ -4,6 +4,7 @@
   import { deleteReminder, listMyTasks, listReminders } from '$lib/api'
   import { formatStamp } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
+  import EmptyState from './EmptyState.svelte'
 
   let { workspace }: { workspace: Workspace } = $props()
   let filter = $state<'all' | 'mention' | 'reply' | 'approval' | 'tasks' | 'reminders'>('all')
@@ -144,10 +145,11 @@
           <p class="inbox-excerpt">{item.excerpt}</p>
         </button>
       {:else}
-        <div class="feed-status">
-          <Inbox size={16} />
-          <span>{filter === 'all' ? '收件箱清爽无积压' : '该分类暂无消息'}</span>
-        </div>
+        {#if !workspace.inbox.length}
+          <EmptyState icon={Inbox} title="全部处理完了" description="新的 @提及 和回复会出现在这里" />
+        {:else}
+          <p class="feed-status">该分类暂无消息</p>
+        {/if}
       {/each}
     </div>
   {/if}

@@ -1,5 +1,7 @@
 <script lang="ts">
   import { Bot, CheckSquare, Flag, MessageSquare, Plus, SmilePlus, StickyNote, Tag, UserCheck, X } from 'lucide-svelte'
+  import EmptyState from './EmptyState.svelte'
+  import FeedSkeleton from './FeedSkeleton.svelte'
   import type { Attachment, BoardPriority, BoardStage, Channel, Message } from '@chiorim/shared'
   import { formatStamp } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
@@ -88,13 +90,14 @@
   </div>
 
   {#if !feed?.loaded && !feed?.error}
-    <div class="feed-status"><span class="spinner"></span> 正在加载看板…</div>
-  {:else if !visibleRows.length}
-    <div class="board-empty">
-      <StickyNote size={30} />
-      <h3>研发看板还是空的</h3>
-      <p class="muted">在下方输入框发送一条需求/Bug 卡片，即可在 4 列敏捷看板中分配成员/Bot、设置 P0–P2 优先级并流转状态。</p>
+    <FeedSkeleton />
+  {:else if feed?.error && !visibleRows.length}
+    <div class="feed-status" role="alert">
+      {feed.error}
+      <button type="button" class="button quiet" onclick={() => workspace.loadFeed(channel.id, null, 'sync')}>重试</button>
     </div>
+  {:else if !visibleRows.length}
+    <EmptyState icon={StickyNote} title="这里还没有消息" description="发第一条消息，或 @ 一个 Bot 开始协作" />
   {:else}
     <div class="kanban-columns">
       {#each STAGES as stage (stage.id)}

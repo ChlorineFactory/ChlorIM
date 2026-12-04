@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
-  import { ArrowRight, Hash, Paperclip, Search, X } from 'lucide-svelte'
+  import { ArrowRight, Hash, Paperclip, Search, SearchX, X } from 'lucide-svelte'
   import type { SearchHasFilter, SearchHit } from '@chiorim/shared'
   import { errorText, searchMessages } from '$lib/api'
   import { formatStamp } from '$lib/format'
   import { markdownSummary } from '$lib/markdown'
   import type { Workspace } from '$lib/stores/workspace.svelte'
   import Avatar from './Avatar.svelte'
+  import EmptyState from './EmptyState.svelte'
   import RoomIcon from './RoomIcon.svelte'
 
   let { workspace, close }: { workspace: Workspace; close: () => void } = $props()
@@ -25,6 +26,7 @@
   let dialog = $state<HTMLDialogElement | undefined>(undefined)
   let timer: ReturnType<typeof setTimeout> | undefined
   let controller: AbortController | undefined
+  const hasFilters = $derived(Boolean(onlyFiles || channelFilter || fromFilter || hasFilter || dateRange))
 
   function highlightParts(text: string, q: string): Array<{ text: string; hit: boolean }> {
     const clean = q.trim()
@@ -80,7 +82,8 @@
     clearTimeout(timer)
     controller?.abort()
     const trimmed = query.trim()
-    if (!trimmed && !onlyFiles && !channelFilter && !fromFilter && !hasFilter && !dateRange) {
+    if (!trimmed && !hasFilters) {
+      controller = undefined
       hits = []
       loading = false
       error = ''
@@ -90,11 +93,12 @@
       : dateRange === '7d' ? Date.now() - 7 * 86_400_000
       : dateRange === '30d' ? Date.now() - 30 * 86_400_000
       : undefined
-    controller = new AbortController()
+    const request = new AbortController()
+    controller = request
     loading = true
     error = ''
     try {
-      hits = await searchMessages({
+      const result = await searchMessages({
         q: trimmed || undefined,
         channel_id: channelFilter || undefined,
         from: fromFilter || undefined,
@@ -102,10 +106,24 @@
         after: afterMs,
         has_attachments: onlyFiles ? true : undefined,
         limit: 40,
-      }, controller.signal)
+      }, request.signal)
+      if (controller === request) hits = result
     } catch (failure) {
-      if (!(failure instanceof DOMException && failure.name === 'AbortError')) error = errorText(failure)
-    } finally { loading = false }
+      if (controller === request && !request.signal.aborted) error = errorText(failure)
+    } finally {
+      if (controller === request) loading = false
+    }
+  }
+
+  function clearFilters() {
+    if (!hasFilters) query = ''
+    onlyFiles = false
+    channelFilter = ''
+    fromFilter = ''
+    hasFilter = ''
+    dateRange = ''
+    void runSearch()
+    input?.focus()
   }
 
   function onInput() {
@@ -236,7 +254,15 @@
       {:else if error}
         <p class="form-error">{error}</p>
       {:else if !hits.length}
-        <div class="feed-status">{query.trim() || onlyFiles || channelFilter ? '没有找到匹配的消息' : '输入关键词或勾选「仅附件」开始搜索'}</div>
+        {#if query.trim() || hasFilters}
+          <EmptyState icon={SearchX} title="没有找到相关消息" description="换个关键词，或去掉筛选条件">
+            {#snippet actions()}
+              <button type="button" class="button primary compact" onclick={clearFilters}>清除筛选</button>
+            {/snippet}
+          </EmptyState>
+        {:else}
+          <p class="feed-status">输入关键词或勾选「仅附件」开始搜索</p>
+        {/if}
       {:else}
         {#each hits as hit (hit.id)}
           {@const groupName = folderNameOf(hit.channel_id)}

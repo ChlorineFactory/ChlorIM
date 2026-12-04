@@ -16,6 +16,8 @@
   import MessageFeed from './MessageFeed.svelte'
   import BoardView from './BoardView.svelte'
   import Composer from './Composer.svelte'
+  import ConnectionBanner from './ConnectionBanner.svelte'
+  import EmptyState from './EmptyState.svelte'
   import MemberList from './MemberList.svelte'
   import RightDrawerContent from './RightDrawerContent.svelte'
   import UserPopover from './UserPopover.svelte'
@@ -334,6 +336,8 @@
       {/if}
     </header>
 
+    <ConnectionBanner {workspace} />
+
     {#if currentPinBanner && channel}
       <div class="pinned-banner">
         <Pin size={13} />
@@ -386,9 +390,11 @@
       {/key}
     {:else}
       <div class="workspace-empty">
-        <MessageSquare size={26} />
-        <h2>选择一个频道或添加文件夹分组开始协作</h2>
-        <button class="button primary" type="button" onclick={() => openNewChannel()}><Plus size={15} /> 新建频道</button>
+        <EmptyState icon={MessageSquare} title="选择一个频道开始" description="从左侧选择频道，或新建一个">
+          {#snippet actions()}
+            <button class="button primary" type="button" onclick={() => openNewChannel()}><Plus size={15} /> 新建频道</button>
+          {/snippet}
+        </EmptyState>
       </div>
     {/if}
   </main>

@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { ArrowUpRight, BookmarkX, Download, FileText, PinOff } from 'lucide-svelte'
+  import { ArrowUpRight, Bookmark, BookmarkX, Download, FileText, FolderOpen, Pin, PinOff } from 'lucide-svelte'
   import type { Attachment, Channel } from '@chiorim/shared'
   import { formatSize, formatStamp, imageMime } from '$lib/format'
   import { markdownSummary } from '$lib/markdown'
   import type { Workspace } from '$lib/stores/workspace.svelte'
   import Avatar from './Avatar.svelte'
+  import EmptyState from './EmptyState.svelte'
   import { loadWorkbench } from '$lib/lazy'
 
   let { workspace, channel, canManage, preview }: {
@@ -47,7 +48,7 @@
     {#if workspace.pinsLoading}
       <div class="feed-status"><span class="spinner"></span> 正在加载置顶…</div>
     {:else if !pins.length}
-      <div class="feed-status">当前频道暂无置顶消息</div>
+      <EmptyState icon={Pin} title="没有置顶消息" description="在消息的「更多」菜单里选择「置顶」" />
     {:else}
       {#each pins as item (item.id)}
         <article class="drawer-card">
@@ -80,7 +81,7 @@
     {#if workspace.filesLoading}
       <div class="feed-status"><span class="spinner"></span> 正在加载文件…</div>
     {:else if !filteredFiles.length}
-      <div class="feed-status">暂无分享文件</div>
+      <EmptyState icon={FolderOpen} title="还没有文件" description="拖拽文件到输入框即可上传" />
     {:else}
       <div class="gallery-list">
         {#each filteredFiles as item (item.message_id + item.attachment.url)}
@@ -103,7 +104,7 @@
     {#if workspace.bookmarksLoading}
       <div class="feed-status"><span class="spinner"></span> 正在加载收藏…</div>
     {:else if !bookmarks.length}
-      <div class="feed-status">还没有收藏消息，悬停任意消息点书签即可收藏</div>
+      <EmptyState icon={Bookmark} title="没有收藏" description="在消息的「更多」菜单里选择「收藏」" />
     {:else}
       {#each bookmarks as item (item.message.id)}
         <article class="drawer-card">

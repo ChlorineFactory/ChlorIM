@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
-  import { ArrowDown, ArrowUp, Clock3, Forward, MessageSquareText, Sparkles } from 'lucide-svelte'
+  import { ArrowDown, ArrowUp, Clock3, Forward, MessageSquare, MessageSquareText, Sparkles } from 'lucide-svelte'
   import type { Attachment, Channel } from '@chiorim/shared'
   import { dayKey, formatDay, formatTime } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
@@ -9,6 +9,8 @@
   import Markdown from './Markdown.svelte'
   import Avatar from './Avatar.svelte'
   import AttachmentView from './Attachment.svelte'
+  import EmptyState from './EmptyState.svelte'
+  import FeedSkeleton from './FeedSkeleton.svelte'
 
   let { workspace, channel, thread = null, preview }: {
     workspace: Workspace; channel: Channel; thread?: string | null; preview: (file: Attachment) => void
@@ -55,7 +57,7 @@
   let unseenBelow = $state(0)
   let lastSeenCount = $state(0)
   let pendingClock = $state(Date.now())
-  let loadingOlder = false
+  let loadingOlder = $state(false)
 
   $effect(() => {
     const now = Date.now()
@@ -202,13 +204,17 @@
 
       {#if feed?.before}
         <div class="load-earlier">
-          <button type="button" class="button quiet" disabled={feed.loading} onclick={older}>
-            <ArrowUp size={14} /> {feed.loading ? '加载中…' : '加载更早消息'}
-          </button>
+          {#if loadingOlder}
+            <span role="status">正在加载更早的消息…</span>
+          {:else}
+            <button type="button" class="button quiet" disabled={feed.loading} onclick={older}>
+              <ArrowUp size={14} /> 加载更早消息
+            </button>
+          {/if}
         </div>
       {:else if !feed?.loaded && !feed?.error}
-        <div class="feed-status"><span class="spinner"></span> 正在加载消息…</div>
-      {:else if feed?.loaded && !thread}
+        <FeedSkeleton />
+      {:else if feed?.loaded && !thread && (rows.length || channel.topic || channel.system_context)}
         <div class="room-start">
           <h2>{channel.type === 'dm' ? title : `# ${title}`}</h2>
           {#if channel.topic}<p>{channel.topic}</p>{/if}
@@ -216,8 +222,14 @@
             <div class="context-pill"><Sparkles size={12} /> 频道共享上下文已启用</div>
           {/if}
         </div>
-      {:else if feed?.loaded && thread && !rows.length}
-        <div class="feed-status">暂无回复</div>
+      {/if}
+
+      {#if feed?.loaded && !feed.error && !rows.length && !pending.length}
+        {#if thread}
+          <EmptyState icon={MessageSquareText} title="还没有回复" description="在下方输入框回复这条消息" />
+        {:else}
+          <EmptyState icon={MessageSquare} title="这里还没有消息" description="发第一条消息，或 @ 一个 Bot 开始协作" />
+        {/if}
       {/if}
 
       {#each feedBlocks as item (item.kind === 'council' ? 'council:' + item.groupId : item.row.id)}
