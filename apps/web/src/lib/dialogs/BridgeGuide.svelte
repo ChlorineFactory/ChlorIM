@@ -53,12 +53,12 @@ hermes gateway status`
 <div class="settings-stack">
   <SettingsSection>
     {#snippet title()}<FolderOpen size={15} /> 本机直连（免装 Bridge）与多文件夹路由{/snippet}
-    {#snippet description()}如果 <code>codex</code> / <code>claude</code> / <code>agy</code> 与 ChlorIM 服务端装在<strong>同一台机器</strong>（非 Docker 隔离），在「Bots 与 Agents」直接选「本机直连 Agent」即可开箱即用，无需安装 <code>chior-bridge</code>。可以通过环境变量 <code>LOCAL_ALLOWED_ROOTS</code> 限制可访问目录（默认用户主目录）。{/snippet}
+    {#snippet description()}如果 <code>codex</code> / <code>claude</code> / <code>agy</code> / <code>pi</code> 与 ChiorIM 服务端装在<strong>同一台机器</strong>（非 Docker 隔离），在「Bots 与 Agents」直接选「本机直连 Agent」即可开箱即用，无需安装 <code>chior-bridge</code>。可以通过环境变量 <code>LOCAL_ALLOWED_ROOTS</code> 限制可访问目录（默认用户主目录）。{/snippet}
   </SettingsSection>
 
   <SettingsSection>
     {#snippet title()}<Terminal size={15} /> chior-bridge 远程设备服务{/snippet}
-    {#snippet description()}当 Agent 在<strong>另一台电脑</strong>，或 ChlorIM 运行在 <strong>Docker 容器</strong>中而 CLI 在宿主机上时，在目标设备运行 <code>chior-bridge</code> 接入。{/snippet}
+    {#snippet description()}当 Agent 在<strong>另一台电脑</strong>，或 ChlorIM 运行在 <strong>Docker 容器</strong>中而 CLI 在宿主机上时，在目标设备运行 <code>chior-bridge</code> 接入。使用 Pi 时，将示例的驱动和名称改为 <code>pi</code>，并在该设备上配置 Pi 的模型和登录信息。{/snippet}
     {#snippet actions()}
       <button type="button" class="button quiet compact" onclick={() => void copy(bridgeSnippet, '命令')}>
         <Copy size={13} /> 复制命令

@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, expect } from 'vitest'
 import { WebSocket } from 'ws'
 import { clientDownSchema } from '@chiorim/shared'
-import type { AuthResponse, Channel, ClientDown } from '@chiorim/shared'
+import type { Attachment, AuthResponse, Channel, ClientDown } from '@chiorim/shared'
 import type { ServerOptions } from '../apps/server/src/app.js'
 import { createChiorServer } from '../apps/server/src/server.js'
 
@@ -45,12 +45,17 @@ export async function harness(options: ServerOptions = {}) {
     expect(response.status, JSON.stringify(result)).toBe(status)
     return result as T
   }
+  function upload(token: string, name: string, content = 'file', type = 'text/plain') {
+    const form = new FormData()
+    form.append('file', new Blob([content], { type }), name)
+    return api<Attachment>('POST', '/api/uploads', token, form, 201)
+  }
   const person = (username: string, invite_code?: string) =>
     api<AuthResponse>('POST', '/api/auth/register', undefined, { username, display_name: username.toUpperCase(), password: 'chior-password', invite_code }, 201)
   const invite = async (token: string, max_uses = 1) =>
     (await api<{ code: string }>('POST', '/api/invites', token, { max_uses }, 201)).code
   const general = async (token: string) => (await api<Channel[]>('GET', '/api/channels', token)).find(channel => channel.name === 'general')!
-  return { ...instance, url, wsUrl, dataDir, raw, api, person, invite, general }
+  return { ...instance, url, wsUrl, dataDir, raw, api, upload, person, invite, general }
 }
 
 export async function upstream(handler: RequestListener) {

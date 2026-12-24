@@ -1,16 +1,12 @@
-import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { eq, inArray } from 'drizzle-orm'
+import { CHIORIM_VERSION } from '@chiorim/shared'
 import type { OpsLogEntry, OpsOverview, SystemVersion } from '@chiorim/shared'
 import type { App, Services } from './app.js'
 import { adminOnly } from './auth.js'
-import { bots, queuedRuns, users } from './db.js'
-import { ApiFailure } from './errors.js'
+import { queuedRuns, users } from './db.js'
+import { registerBackup } from './backup.js'
 
-export const CURRENT_VERSION = '1.1.0'
+export const CURRENT_VERSION = CHIORIM_VERSION
 const MAX_LOGS = 500
 const RELEASE_REPO = 'ChlorineFactory/ChlorIM'
 
@@ -53,7 +49,9 @@ function compareSemver(a: string, b: string): number {
   return 0
 }
 
-export function registerOps(app: App, { db, sqlite, realtime, engine, localRunner, dataDir, opsLog, audit }: Services) {
+export function registerOps(app: App, services: Services) {
+  const { db, sqlite, realtime, engine, opsLog } = services
+  registerBackup(app, services)
   let cachedVersion: SystemVersion | undefined
 
   app.get('/api/admin/ops/overview', c => {
@@ -77,34 +75,20 @@ export function registerOps(app: App, { db, sqlite, realtime, engine, localRunne
       bot_username: userNames.get(run.bot_id) ?? run.bot_id,
       started_at: run.started_at,
     }))
-    const queued = db.select().from(queuedRuns).all().map(item => ({
+    const queued = db.select({
+      message_id: queuedRuns.message_id, channel_id: queuedRuns.channel_id,
+      bot_id: queuedRuns.bot_id, created_at: queuedRuns.created_at,
+    }).from(queuedRuns).all().map(item => ({
       message_id: item.message_id,
       channel_id: item.channel_id,
       bot_id: item.bot_id,
       bot_username: userNames.get(item.bot_id) ?? item.bot_id,
       created_at: item.created_at,
     }))
-    const deviceRows = db.select({ bot: bots, user: users }).from(bots)
-      .innerJoin(users, eq(bots.user_id, users.id))
-      .where(inArray(bots.mode, ['bridge', 'local']))
-      .all()
-      .filter(({ user, bot }) => !user.disabled && (bot.mode === 'bridge' || localRunner.enabled))
-
-    const devices = deviceRows.map(({ bot, user }) => {
-      const live = realtime.runtime(user.id)
-      return {
-        bot_id: user.id,
-        username: user.username,
-        display_name: user.display_name,
-        online: Boolean(live),
-        hostname: live?.hostname ?? bot.runtime_meta_json?.hostname ?? null,
-        driver: live?.driver ?? bot.driver_hint ?? null,
-        cwd: live?.cwd ?? bot.runtime_meta_json?.cwd ?? bot.local_cwd ?? null,
-        allowed_roots: live?.allowed_roots ?? (live?.cwd ? [live.cwd] : []),
-        version: live?.version ?? bot.runtime_meta_json?.version ?? null,
-        metrics: realtime.getMetrics(user.id) ?? null,
-      }
-    })
+    const devices = realtime.executionDevices().map(({ device, version }) => ({
+      ...device, version,
+      metrics: device.online ? realtime.getMetrics(device.bot_id) ?? null : null,
+    }))
 
     const payload: OpsOverview = {
       version: CURRENT_VERSION,
@@ -166,36 +150,5 @@ export function registerOps(app: App, { db, sqlite, realtime, engine, localRunne
       }
     }
     return c.json(cachedVersion)
-  })
-
-  app.post('/api/admin/system/backup', async c => {
-    adminOnly(c.get('user'))
-    const stage = mkdtempSync(join(tmpdir(), 'chiorim-backup-'))
-    try {
-      const snapDb = join(stage, 'chiorim.db')
-      sqlite.exec(`VACUUM INTO '${snapDb.replaceAll("'", "''")}'`)
-      const uploadsDir = join(dataDir, 'uploads')
-      if (existsSync(uploadsDir)) {
-        cpSync(uploadsDir, join(stage, 'uploads'), { recursive: true })
-      }
-      const archivePath = join(stage, 'backup.tar.gz')
-      const items = existsSync(join(stage, 'uploads')) ? ['chiorim.db', 'uploads'] : ['chiorim.db']
-      await new Promise<void>((resolveTar, rejectTar) => {
-        execFile('tar', ['-czf', archivePath, '-C', stage, ...items], { timeout: 60_000 }, error => {
-          if (error) rejectTar(new ApiFailure(500, 'BACKUP_FAILED', 'Failed to archive backup'))
-          else resolveTar()
-        })
-      })
-      const bytes = readFileSync(archivePath)
-      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
-      opsLog.log('info', 'system', `Admin exported system backup (${Math.round(bytes.length / 1024)} KiB)`)
-      audit.record(c.get('user').id, 'system.backup', 'system', null, `导出在线热备 (${Math.round(bytes.length / 1024)} KiB)`)
-      c.header('Content-Type', 'application/gzip')
-      c.header('Content-Disposition', `attachment; filename="chiorim-backup-${stamp}.tar.gz"`)
-      c.header('Cache-Control', 'no-store')
-      return c.body(bytes)
-    } finally {
-      rmSync(stage, { recursive: true, force: true })
-    }
   })
 }

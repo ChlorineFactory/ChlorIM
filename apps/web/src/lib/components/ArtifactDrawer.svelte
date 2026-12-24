@@ -10,7 +10,7 @@
   let { workspace, channel }: { workspace: Workspace; channel: Channel } = $props()
 
   let mode = $state<'preview' | 'code'>('preview')
-  const rows = $derived(workspace.feed(channel.id, null)?.rows ?? [])
+  const rows = $derived(workspace.messages.feed(channel.id, null)?.rows ?? [])
   const artifacts = $derived(extractArtifacts(rows))
   const selected = $derived(
     artifacts.find(a => a.id === workspace.activeArtifactId) ?? artifacts[0] ?? null,
@@ -30,7 +30,7 @@
 
   function askToRefine() {
     if (!selected) return
-    workspace.appendDraft(channel.id, workspace.threadId, `请基于产物「${selected.title}」(${selected.kind}) 做如下修改：\n`)
+    workspace.drafts.append(channel.id, workspace.threadId, `请基于产物「${selected.title}」(${selected.kind}) 做如下修改：\n`)
     workspace.toast('已在输入框填入修改前缀', 'success')
   }
 </script>

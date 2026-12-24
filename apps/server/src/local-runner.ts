@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { StringDecoder } from 'node:string_decoder'
-import type { BridgeFsList, BridgeRuntime, Delta, LocalAgentStatus, LocalDriverName, PermissionMode, RunStart, RuntimeModelCatalog, ToolCall } from '@chiorim/shared'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { localDriverSchema } from '@chiorim/shared'
+import { type OnSteerReady, childEnvironment, cliDrivers, resolveExecutable, withAugmentedPath } from '@chiorim/shared/cli'
+import type { BridgeFsList, BridgeRuntime, Delta, LocalAgentStatus, LocalDriverName, RunStart, RuntimeModelCatalog } from '@chiorim/shared'
 import { discoverRuntimeModels } from '@chiorim/shared/runtime-models'
 import type { BotRow } from './db.js'
 import { ApiFailure } from './errors.js'
@@ -21,6 +22,7 @@ const DRIVER_BINARIES: Record<LocalDriverName, string> = {
   codex: 'codex',
   'claude-code': 'claude',
   antigravity: 'agy',
+  pi: 'pi',
 }
 
 function expandHome(value: string) {
@@ -32,345 +34,6 @@ function isWithinRoots(targetReal: string, roots: string[]) {
     const rel = relative(rootReal, targetReal)
     return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
   })
-}
-
-function candidateBinDirs(env: NodeJS.ProcessEnv): string[] {
-  const home = env.HOME?.trim() || homedir()
-  const dirs = new Set<string>()
-  for (const part of (env.PATH ?? '').split(delimiter)) {
-    if (part.trim()) dirs.add(part.trim())
-  }
-  const extra = [
-    join(home, '.local', 'bin'),
-    join(home, '.bun', 'bin'),
-    join(home, '.npm-global', 'bin'),
-    join(home, '.npm', 'bin'),
-    join(home, '.pnpm'),
-    join(home, '.local', 'share', 'pnpm'),
-    join(home, '.volta', 'bin'),
-    join(home, '.fnm', 'current', 'bin'),
-    join(home, '.asdf', 'shims'),
-    join(home, '.mise', 'shims'),
-    join(home, '.cargo', 'bin'),
-    join(home, 'bin'),
-  ]
-  if (process.platform !== 'win32') {
-    extra.push('/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin', '/usr/bin', '/bin')
-  }
-  // Include newest nvm-managed Node bin directory if present (common on Ubuntu/macOS).
-  const nvmDir = join(home, '.nvm', 'versions', 'node')
-  try {
-    const versions = readdirSync(nvmDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
-    for (const ver of versions.slice(0, 3)) extra.push(join(nvmDir, ver, 'bin'))
-  } catch { /* nvm not installed */ }
-
-  for (const dir of extra) {
-    try {
-      if (statSync(dir).isDirectory()) dirs.add(dir)
-    } catch { /* Directory does not exist */ }
-  }
-  return [...dirs]
-}
-
-function withAugmentedPath(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return { ...env, PATH: candidateBinDirs(env).join(delimiter) }
-}
-
-function resolveExecutable(binary: string, env: NodeJS.ProcessEnv): string | null {
-  const exts = process.platform === 'win32' ? (env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';') : ['']
-  for (const dir of candidateBinDirs(env)) {
-    for (const ext of exts) {
-      const candidate = join(dir, binary + ext)
-      try {
-        accessSync(candidate, process.platform === 'win32' ? constants.F_OK : constants.X_OK)
-        if (statSync(candidate).isFile()) return candidate
-      } catch { /* Try next directory */ }
-    }
-  }
-  return null
-}
-
-const conversationPrompt = (request: RunStart) => JSON.stringify({
-  sender: request.sender,
-  channel_context: request.external_session_id ? undefined : request.channel_context,
-  recent_messages: request.external_session_id ? undefined : request.context.slice(0, -1),
-  message: request.prompt,
-})
-
-const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' ? value as Record<string, unknown> : {}
-const str = (value: unknown) => typeof value === 'string' ? value : undefined
-
-function toolEvent(emit: (delta: Delta) => void, tool: ToolCall) {
-  emit({ part: tool.status === 'running' ? 'tool_start' : 'tool_end', tool })
-}
-
-function sessionArgument(id: string) {
-  if (!/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}$/.test(id)) throw new Error('Invalid CLI session ID')
-  return id
-}
-
-async function* processJson(
-  executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal, input: string,
-): AsyncGenerator<Record<string, unknown>> {
-  signal.throwIfAborted()
-  const runEnv = withAugmentedPath(env)
-  const resolvedBin = resolveExecutable(executable, runEnv) ?? executable
-  const useGroup = process.platform !== 'win32'
-  const child = spawn(resolvedBin, args, {
-    cwd, env: runEnv, detached: useGroup, stdio: ['pipe', 'pipe', 'pipe'],
-  })
-  let stderr = ''
-  let spawnError: Error | undefined
-  let forceKill: NodeJS.Timeout | undefined
-  let exited = false
-  const exit = new Promise<{ code: number | null; signal: string | null }>(resolveExit => {
-    child.once('error', (error: Error) => { spawnError = error })
-    child.once('close', (code, exitSignal) => { exited = true; resolveExit({ code, signal: exitSignal }) })
-  })
-
-  function kill(sig: NodeJS.Signals) {
-    if (!child.pid) return
-    try {
-      if (useGroup) process.kill(-child.pid, sig)
-      else child.kill(sig)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') child.kill(sig)
-    }
-  }
-
-  function abort() {
-    if (forceKill) return
-    kill('SIGTERM')
-    forceKill = setTimeout(() => kill('SIGKILL'), 1000)
-  }
-
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-4096) })
-  child.stdin.on('error', () => {})
-  child.stdin.end(input)
-  signal.addEventListener('abort', abort, { once: true })
-  if (signal.aborted) abort()
-  const decoder = new StringDecoder('utf8')
-  let buffer = ''
-
-  function parseLine(line: string) {
-    if (line.length > 1_000_000) throw new Error('Driver output line exceeded the limit')
-    let value: unknown
-    try { value = JSON.parse(line) } catch { throw new Error('Expected valid JSONL from the local CLI') }
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected a JSONL object from the local CLI')
-    return value as Record<string, unknown>
-  }
-
-  try {
-    for await (const chunk of child.stdout) {
-      signal.throwIfAborted()
-      buffer += decoder.write(chunk as Buffer)
-      const lines = buffer.split('\n')
-      buffer = lines.pop()!
-      if (buffer.length > 1_000_000) throw new Error('Driver output line exceeded the limit')
-      for (const line of lines) if (line.trim()) yield parseLine(line)
-    }
-    buffer += decoder.end()
-    if (buffer.trim()) yield parseLine(buffer)
-    const result = await exit
-    signal.throwIfAborted()
-    if (spawnError) {
-      throw new Error((spawnError as NodeJS.ErrnoException).code === 'ENOENT'
-        ? `Local CLI "${executable}" was not found in PATH on this server. Install it on this machine or switch to Remote Bridge mode.`
-        : `Could not start local CLI "${executable}"`, { cause: spawnError })
-    }
-    if (result.code !== 0) {
-      const sanitized = stderr.trim()
-        .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
-        .replace(/chior_(?:bot|wh)_[a-f0-9]+/gi, '[REDACTED]')
-        .replace(/\bsk-[A-Za-z0-9_-]{12,}/g, 'sk-[REDACTED]')
-        .slice(-300)
-      const detail = sanitized ? `: ${sanitized}` : ''
-      throw new Error(`${executable} exited with ${result.code ?? result.signal}${detail}`)
-    }
-  } finally {
-    signal.removeEventListener('abort', abort)
-    if (!exited) {
-      abort()
-      await exit
-    }
-    if (forceKill) {
-      clearTimeout(forceKill)
-      kill('SIGKILL')
-    }
-  }
-}
-
-async function runCodex(
-  request: RunStart, cwd: string, env: NodeJS.ProcessEnv, permissionMode: PermissionMode,
-  model: string | null, signal: AbortSignal, emit: (delta: Delta) => void,
-) {
-  const sandbox = permissionMode === 'readonly' ? 'read-only' : 'workspace-write'
-  const approval = permissionMode === 'auto' ? 'never' : 'on-request'
-  const args = ['--ask-for-approval', approval, 'exec', '--sandbox', sandbox, '--skip-git-repo-check', '--json']
-  if (model && !request.model) args.push('-m', model)
-  if (request.external_session_id) args.push('resume', sessionArgument(request.external_session_id))
-  if (request.model) args.push(`--model=${request.model}`)
-  if (request.reasoning_effort) args.push('-c', `model_reasoning_effort="${request.reasoning_effort}"`)
-  args.push('-')
-  let session: string | undefined
-  let done = false
-  for await (const event of processJson('codex', args, cwd, env, signal, conversationPrompt(request))) {
-    if (event.type === 'thread.started') session = str(event.thread_id)
-    if (event.type === 'turn.failed') throw new Error('Codex reported a failed run')
-    if (event.type === 'turn.completed') done = true
-    if (event.type !== 'item.started' && event.type !== 'item.completed') continue
-    const item = object(event.item)
-    if (item.type === 'agent_message' || item.type === 'reasoning') {
-      if (event.type === 'item.completed' && typeof item.text === 'string') {
-        emit({ part: item.type === 'agent_message' ? 'text' : 'thinking', delta: item.text })
-      }
-      continue
-    }
-    if (typeof item.id !== 'string') continue
-    const toolType = str(item.type) ?? 'tool'
-    toolEvent(emit, {
-      id: item.id, name: str(item.tool) ?? toolType,
-      input: item.command ?? item.arguments ?? item.query ?? item.changes,
-      output: item.aggregated_output ?? item.result ?? item.error,
-      status: event.type === 'item.started' ? 'running' : item.status === 'failed' || item.error ? 'error' : 'done',
-    })
-  }
-  if (!done) throw new Error('Codex exited without a turn.completed event')
-  return session
-}
-
-async function runClaude(
-  request: RunStart, cwd: string, env: NodeJS.ProcessEnv, permissionMode: PermissionMode,
-  model: string | null, signal: AbortSignal, emit: (delta: Delta) => void,
-) {
-  const permission = { readonly: 'plan', default: 'default', auto: 'acceptEdits' }[permissionMode]
-  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', permission]
-  if (request.model) args.push(`--model=${request.model}`)
-  else if (model) args.push('--model', model)
-  if (request.reasoning_effort) args.push('--effort', request.reasoning_effort)
-  if (request.external_session_id) args.push('--resume', sessionArgument(request.external_session_id))
-  let session: string | undefined
-  let result = false
-  let emittedText = false
-  let streamingMessage = false
-  const tools = new Map<string, ToolCall>()
-  for await (const entry of processJson('claude', args, cwd, env, signal, conversationPrompt(request))) {
-    session = str(entry.session_id) ?? session
-    switch (entry.type) {
-      case 'stream_event': {
-        const event = object(entry.event)
-        if (event.type === 'message_start') streamingMessage = false
-        if (event.type === 'content_block_delta') {
-          const delta = object(event.delta)
-          if (typeof delta.text === 'string') { emit({ part: 'text', delta: delta.text }); emittedText = true; streamingMessage = true }
-          if (typeof delta.thinking === 'string') { emit({ part: 'thinking', delta: delta.thinking }); streamingMessage = true }
-        }
-        if (event.type === 'content_block_start') {
-          const block = object(event.content_block)
-          if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string' && !tools.has(block.id)) {
-            const tool = { id: block.id, name: block.name, input: block.input, status: 'running' as const }
-            tools.set(tool.id, tool)
-            toolEvent(emit, tool)
-          }
-        }
-        break
-      }
-      case 'assistant': {
-        const content = object(entry.message).content
-        if (!Array.isArray(content)) break
-        for (const raw of content) {
-          const block = object(raw)
-          if (!streamingMessage && block.type === 'text' && typeof block.text === 'string') {
-            emit({ part: 'text', delta: block.text }); emittedText = true
-          }
-          if (!streamingMessage && block.type === 'thinking' && typeof block.thinking === 'string') {
-            emit({ part: 'thinking', delta: block.thinking })
-          }
-          if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
-            const tool = { id: block.id, name: block.name, input: block.input, status: 'running' as const }
-            if (!tools.has(tool.id)) toolEvent(emit, tool)
-            tools.set(tool.id, tool)
-          }
-        }
-        streamingMessage = false
-        break
-      }
-      case 'user': {
-        const content = object(entry.message).content
-        if (!Array.isArray(content)) break
-        for (const raw of content) {
-          const block = object(raw)
-          const tool = typeof block.tool_use_id === 'string' ? tools.get(block.tool_use_id) : undefined
-          if (tool && block.type === 'tool_result') {
-            toolEvent(emit, { ...tool, output: block.content, status: block.is_error ? 'error' : 'done' })
-            tools.delete(tool.id)
-          }
-        }
-        break
-      }
-      case 'result':
-        if (entry.is_error || entry.subtype !== 'success') throw new Error('Claude Code reported a failed run')
-        if (!emittedText && typeof entry.result === 'string') emit({ part: 'text', delta: entry.result })
-        result = true
-        break
-    }
-  }
-  if (!result) throw new Error('Claude Code exited without a result event')
-  return session
-}
-
-async function runAntigravity(
-  request: RunStart, cwd: string, env: NodeJS.ProcessEnv, permissionMode: PermissionMode,
-  model: string | null, signal: AbortSignal, emit: (delta: Delta) => void,
-) {
-  const mode = { readonly: 'plan', default: 'accept-edits', auto: 'auto' }[permissionMode]
-  const args = ['--output-format', 'stream-json', '--input-format', 'stream-json', '--mode', mode]
-  if (request.model) args.push(`--model=${request.model}`)
-  else if (model) args.push('--model', model)
-  if (request.reasoning_effort) args.push('--effort', request.reasoning_effort)
-  if (request.external_session_id) args.push('--conversation', sessionArgument(request.external_session_id))
-  args.push('-p', '')
-  const input = JSON.stringify({ event: 'user', message: { content: conversationPrompt(request) } }) + '\n'
-  let session: string | undefined
-  let complete = false
-  let emittedText = false
-  const previousTools = new Map<string, ToolCall>()
-  for await (const event of processJson('agy', args, cwd, env, signal, input)) {
-    const name = event.event ?? event.type
-    const step = object(event.step_update ?? event.step)
-    const result = object(event.result)
-    session = str(result.conversation_id) || str(step.conversation_id) || str(event.conversation_id) || session
-    if (name === 'result') {
-      if (result.status !== 'SUCCESS' || result.error) throw new Error('Antigravity CLI reported a failed run')
-      if (!emittedText && typeof result.response === 'string' && result.response) emit({ part: 'text', delta: result.response })
-      complete = true
-      continue
-    }
-    if (name !== 'step_update') continue
-    const kind = str(step.step_type) ?? ''
-    const thinking = str(step.thinking_delta) ?? str(step.thought_delta) ?? str(step.reasoning_delta) ??
-      (/think|reason/i.test(kind) ? str(step.text_delta) : undefined)
-    if (thinking) emit({ part: 'thinking', delta: thinking })
-    if (kind === 'agent_response' && typeof step.text_delta === 'string' && step.text_delta) {
-      emit({ part: 'text', delta: step.text_delta })
-      emittedText = true
-    }
-    const info = object(step.tool_info ?? step.tool)
-    const key = str(info.id) ?? str(step.tool_id) ?? (typeof step.step_index === 'number' ? String(step.step_index) : undefined)
-    const previous = key ? previousTools.get(key) : undefined
-    const toolName = str(step.tool_name) ?? str(info.name) ?? previous?.name
-    if (!key || !toolName) continue
-    const state = String(step.state ?? '').toUpperCase()
-    const status = /ERROR|FAIL|CANCEL|DENI/.test(state) || info.error ? 'error' : state === 'DONE' ? 'done' : 'running'
-    const tool = {
-      id: key, name: toolName, status, input: info.parameters ?? info.input ?? step.tool_input ?? previous?.input,
-      output: info.output ?? info.error ?? step.tool_output,
-    } satisfies ToolCall
-    previousTools.set(key, tool)
-    if (!previous || previous.status !== status || JSON.stringify(previous) !== JSON.stringify(tool)) toolEvent(emit, tool)
-  }
-  if (!complete) throw new Error('Antigravity CLI exited without a result event')
-  return session
 }
 
 function parseRepoUrl(raw: string): { url: string; defaultName: string } {
@@ -400,23 +63,13 @@ function sanitizeGitError(stderr: string) {
 }
 
 export function createLocalRunner(options: LocalAgentOptions = {}) {
-  const enabled = options.enabled ?? true
+  const enabled = options.enabled ?? false
   const customEnv = options.env
-  const botTokens = new Map<string, string>()
   const tokenToBot = new Map<string, string>()
   let loopbackUrl: string | undefined
-  const mergedEnv = (): NodeJS.ProcessEnv => customEnv ? { ...process.env, ...customEnv } : { ...process.env }
+  const mergedEnv = () => childEnvironment(customEnv)
 
   function setServerUrl(url: string) { loopbackUrl = url }
-  function tokenForBot(botId: string) {
-    let token = botTokens.get(botId)
-    if (!token) {
-      token = `chior_bot_${randomBytes(32).toString('hex')}`
-      botTokens.set(botId, token)
-      tokenToBot.set(token, botId)
-    }
-    return token
-  }
   function botIdForToken(token: string) { return tokenToBot.get(token) }
 
   function allowedRoots(): string[] {
@@ -593,6 +246,7 @@ export function createLocalRunner(options: LocalAgentOptions = {}) {
       codex: check('codex'),
       'claude-code': check('claude-code'),
       antigravity: check('antigravity'),
+      pi: check('pi'),
     }
     if (!customEnv) cachedDrivers = { at: Date.now(), value }
     return value
@@ -610,7 +264,7 @@ export function createLocalRunner(options: LocalAgentOptions = {}) {
 
   function runtimeMeta(bot: BotRow): BridgeRuntime | undefined {
     if (!enabled || bot.mode !== 'local') return undefined
-    const driver = (bot.driver_hint === 'claude-code' || bot.driver_hint === 'antigravity' ? bot.driver_hint : 'codex') as LocalDriverName
+    const driver = localDriverSchema.catch('codex').parse(bot.driver_hint)
     let cwd = defaultCwd()
     if (bot.local_cwd) {
       try { cwd = resolveDir(bot.local_cwd) } catch { /* Fall back to defaultCwd */ }
@@ -649,31 +303,30 @@ export function createLocalRunner(options: LocalAgentOptions = {}) {
 
   async function run(
     bot: BotRow, request: RunStart, signal: AbortSignal, emit: (delta: Delta) => void,
-    extraEnv?: Record<string, string>,
+    extraEnv?: Record<string, string>, onReady?: OnSteerReady,
   ): Promise<string | undefined> {
     if (!enabled) throw new Error('Local agent execution is disabled on this server')
-    const driver = (bot.driver_hint ?? 'codex') as LocalDriverName
-    if (!(['codex', 'claude-code', 'antigravity'] as const).includes(driver)) {
-      throw new Error(`Unsupported local agent driver: ${String(bot.driver_hint)}`)
-    }
+    const driver = localDriverSchema.parse(bot.driver_hint ?? 'codex')
     const cwd = resolveDir(request.work_dir, bot.local_cwd)
-    const apiEnv: Record<string, string> = {
-      ...(loopbackUrl ? { CHIORIM_URL: loopbackUrl, CHIORIM_TOKEN: tokenForBot(bot.user_id) } : {}),
-      CHIORIM_CHANNEL_ID: request.channel_id,
-      ...(extraEnv ?? {}),
-    }
-    const env = { ...mergedEnv(), ...apiEnv }
-    const permission = bot.permission_mode ?? 'default'
-    switch (driver) {
-      case 'codex': return runCodex(request, cwd, env, permission, bot.model, signal, emit)
-      case 'claude-code': return runClaude(request, cwd, env, permission, bot.model, signal, emit)
-      case 'antigravity': return runAntigravity(request, cwd, env, permission, bot.model, signal, emit)
+    signal.throwIfAborted()
+    const token = loopbackUrl ? 'chior_bot_' + randomBytes(32).toString('hex') : undefined
+    const revoke = () => { if (token) tokenToBot.delete(token) }
+    if (token) tokenToBot.set(token, bot.user_id)
+    signal.addEventListener('abort', revoke, { once: true })
+    try {
+      const env = withAugmentedPath({ ...mergedEnv(), ...extraEnv, CHIORIM_CHANNEL_ID: request.channel_id,
+        ...(token ? { CHIORIM_URL: loopbackUrl, CHIORIM_TOKEN: token } : {}),
+      })
+      return await cliDrivers[driver](request, cwd, env, bot.permission_mode ?? 'default', bot.model, signal, emit, onReady)
+    } finally {
+      signal.removeEventListener('abort', revoke)
+      revoke()
     }
   }
 
   return {
     enabled, allowedRoots, defaultCwd, homeDir, resolveDir, listFs, mkdir, removeDir, cloneRepo,
-    status, runtimeMeta, listModels, run, setServerUrl, tokenForBot, botIdForToken,
+    status, runtimeMeta, listModels, run, setServerUrl, botIdForToken,
   }
 }
 

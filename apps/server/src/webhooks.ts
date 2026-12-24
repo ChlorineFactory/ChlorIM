@@ -1,3 +1,4 @@
+import { requireUploadedImage } from './upload-access.js'
 import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { webhookCreateSchema, webhookIncomingSchema } from '@chiorim/shared'
@@ -90,7 +91,7 @@ function formatGitLabWebhook(event: string, raw: Record<string, any>): { content
   return null
 }
 
-export function registerWebhooks(app: App, { chat, db, engine, limits, automation, opsLog }: Services) {
+export function registerWebhooks(app: App, { chat, db, engine, limits, automation, opsLog, permissions }: Services) {
   app.get('/api/channels/:id/webhooks', c => {
     const channel = chat.manageChannel(c.req.param('id'), c.get('user'))
     return c.json(db.select().from(webhooks).where(eq(webhooks.channel_id, channel.id)).orderBy(webhooks.created_at).all().map(dto))
@@ -98,6 +99,7 @@ export function registerWebhooks(app: App, { chat, db, engine, limits, automatio
 
   app.post('/api/channels/:id/webhooks', async c => {
     const input = await body(c, webhookCreateSchema)
+    requireUploadedImage(db, c.get('user').id, input.avatar_url)
     const user = c.get('user')
     const channel = chat.manageChannel(c.req.param('id'), user)
     const token = `chior_wh_${randomHex()}`
@@ -138,6 +140,10 @@ export function registerWebhooks(app: App, { chat, db, engine, limits, automatio
       .innerJoin(users, eq(users.id, webhooks.created_by)).where(eq(webhooks.token_hash, hash)).get()
     if (!current || current.disabled) fail(404, 'WEBHOOK_NOT_FOUND', 'Webhook not found')
     const channel = chat.channelRow(current.webhook.channel_id)
+    const access = permissions.resolveChannelPermissions(current.webhook.created_by, channel)
+    if (channel.archived_at || !access.has('view_channel') || !access.has('send_messages')) {
+      fail(403, 'WEBHOOK_FORBIDDEN', 'Webhook cannot send to this channel')
+    }
     const message = chat.insert({
       channel_id: channel.id,
       author_id: current.webhook.created_by,

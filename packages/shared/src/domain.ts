@@ -20,9 +20,9 @@ export const runtimeModelCatalogSchema = z.object({
 })
 export const botModeSchema = z.enum(['provider', 'local', 'bridge'])
 export const triggerPolicySchema = z.enum(['mention', 'always', 'dm_only'])
-export const driverSchema = z.enum(['claude-code', 'codex', 'hermes', 'antigravity', 'custom'])
-export const localDriverSchema = z.enum(['claude-code', 'codex', 'antigravity'])
-export const bridgeDriverSchema = z.enum(['claude-code', 'codex', 'antigravity', 'custom'])
+export const localDriverSchema = z.enum(['claude-code', 'codex', 'antigravity', 'pi'])
+export const bridgeDriverSchema = z.enum([...localDriverSchema.options, 'custom'])
+export const driverSchema = z.enum([...bridgeDriverSchema.options, 'hermes'])
 export const permissionModeSchema = z.enum(['readonly', 'default', 'auto'])
 export const messageStatusSchema = z.enum(['queued', 'streaming', 'done', 'aborted', 'error'])
 export const notifyLevelSchema = z.enum(['all', 'mentions', 'mute'])
@@ -60,6 +60,8 @@ export const runtimeSchema = z.object({
   allowed_roots: z.array(z.string().max(4096)).max(64).optional(),
   version: z.string().max(128).optional(),
   session_model_options: z.boolean().optional(),
+  pi_steering: z.boolean().optional(),
+  interactive_input: z.boolean().optional(),
 })
 export const bridgeFsEntrySchema = z.object({
   name: z.string().min(1).max(255),
@@ -107,6 +109,7 @@ export const gitFileStatusSchema = z.object({
   untracked: z.boolean(),
 })
 export const gitStatusResponseSchema = z.object({
+  channel_prefix: z.string().max(4096).optional(),
   is_repo: z.boolean(),
   root: z.string().max(4096),
   branch: z.string().max(256).nullable(),
@@ -147,6 +150,7 @@ export const userSchema = z.object({
 })
 export const senderSchema = userSchema.pick({ id: true, username: true, display_name: true })
 export const botSummarySchema = z.object({
+  owner_id: idSchema.optional(),
   mode: botModeSchema, model: z.string().nullable(), driver_hint: driverSchema.nullable(),
   runtime_meta: runtimeSchema.nullable(),
 })
@@ -219,7 +223,7 @@ export const promptOptionSchema = z.object({
   style: z.enum(['primary', 'danger', 'default']).optional(),
 })
 export const promptBlockSchema = z.object({
-  id: idSchema,
+  id: idSchema, responder_id: idSchema.optional(),
   kind: z.enum(['choice', 'approval']),
   title: z.string().min(1).max(2000),
   description: z.string().max(8000).optional(),
@@ -279,6 +283,17 @@ export const stickerBlockSchema = z.object({
   name: z.string().min(1).max(100),
   url: z.string().regex(/^\/uploads\/[a-f0-9]{32}$/),
 })
+export const steerRequestSchema = z.object({ id: z.string().uuid().or(z.string().regex(/^[0-9a-f]{32}$/)), text: z.string().trim().min(1).max(4000) })
+export const steerSubmissionSchema = steerRequestSchema.extend({ run_id: idSchema })
+export type SteerSubmission = z.infer<typeof steerSubmissionSchema>
+export const steerResultSchema = z.enum(['queued', 'rejected', 'unknown'])
+export const steeringBlockSchema = z.object({
+  type: z.literal('steering'), run_id: idSchema, sender_id: idSchema,
+  entries: z.array(steerRequestSchema.extend({ status: z.union([z.literal('pending'), steerResultSchema]) })).max(16),
+})
+export type SteerRequest = z.infer<typeof steerRequestSchema>
+export type SteerResult = z.infer<typeof steerResultSchema>
+export type SteeringBlock = z.infer<typeof steeringBlockSchema>
 export const blockSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('thinking'), text: z.string() }),
   toolSchema.extend({ type: z.literal('tool_call') }),
@@ -287,6 +302,7 @@ export const blockSchema = z.discriminatedUnion('type', [
   forwardBlockSchema,
   linkPreviewBlockSchema,
   pollBlockSchema,
+  steeringBlockSchema,
   codeQuoteBlockSchema,
   stickerBlockSchema,
 ])
@@ -591,6 +607,7 @@ export const localAgentStatusSchema = z.object({
     codex: localAgentDriverStatusSchema,
     'claude-code': localAgentDriverStatusSchema,
     antigravity: localAgentDriverStatusSchema,
+    pi: localAgentDriverStatusSchema.default({ available: false, binary: 'pi', path: null }),
   }),
 })
 export const inviteSchema = z.object({

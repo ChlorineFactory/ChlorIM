@@ -1,13 +1,26 @@
 import { spawn } from 'node:child_process'
-import { readdirSync, statSync } from 'node:fs'
+import { accessSync, constants, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
+import type { Writable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
-import type { AgentConfig } from './config.js'
 
-function augmentedPath(env: NodeJS.ProcessEnv) {
+/** Preserve CLI login/configuration, but never pass the server's own secrets
+ * or a parent task's credentials through to tools, terminals or Git. */
+export function childEnvironment(overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...overrides }
+  for (const key of Object.keys(env)) {
+    if (/^(?:APP_SECRET|DATABASE_PATH|CHIORIM_(?:TOKEN|URL|CHANNEL_ID|WORKSPACE_ID|TRIGGER_MESSAGE_ID)|CHLORIM_BOT_TOKEN)$/i.test(key)) delete env[key]
+  }
+  return env
+}
+
+function candidateBinDirs(env: NodeJS.ProcessEnv): string[] {
   const home = env.HOME?.trim() || homedir()
-  const dirs = new Set<string>((env.PATH ?? '').split(delimiter).map(d => d.trim()).filter(Boolean))
+  const dirs = new Set<string>()
+  for (const part of (env.PATH ?? '').split(delimiter)) {
+    if (part.trim()) dirs.add(part.trim())
+  }
   const extra = [
     join(home, '.local', 'bin'),
     join(home, '.bun', 'bin'),
@@ -22,37 +35,59 @@ function augmentedPath(env: NodeJS.ProcessEnv) {
     join(home, '.cargo', 'bin'),
     join(home, 'bin'),
   ]
-  if (process.platform !== 'win32') extra.push('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin')
-  try {
-    const nvmDir = join(home, '.nvm', 'versions', 'node')
-    for (const ver of readdirSync(nvmDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true })).slice(0, 3)) {
-      extra.push(join(nvmDir, ver, 'bin'))
-    }
-  } catch { /* nvm not installed */ }
-  for (const dir of extra) {
-    try { if (statSync(dir).isDirectory()) dirs.add(dir) } catch { /* ignore */ }
+  if (process.platform !== 'win32') {
+    extra.push('/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin', '/usr/bin', '/bin')
   }
-  return [...dirs].join(delimiter)
+  // Include newest nvm-managed Node bin directory if present (common on Ubuntu/macOS).
+  const nvmDir = join(home, '.nvm', 'versions', 'node')
+  try {
+    const versions = readdirSync(nvmDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+    for (const ver of versions.slice(0, 3)) extra.push(join(nvmDir, ver, 'bin'))
+  } catch { /* nvm not installed */ }
+
+  for (const dir of extra) {
+    try {
+      if (statSync(dir).isDirectory()) dirs.add(dir)
+    } catch { /* Directory does not exist */ }
+  }
+  return [...dirs]
 }
 
-/** Runs a single executable with a separate process group so cancellation reaches descendants. */
+export function withAugmentedPath(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...env, PATH: candidateBinDirs(env).join(delimiter) }
+}
+
+export function resolveExecutable(binary: string, env: NodeJS.ProcessEnv): string | null {
+  const exts = process.platform === 'win32' ? (env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';') : ['']
+  for (const dir of candidateBinDirs(env)) {
+    for (const ext of exts) {
+      const candidate = join(dir, binary + ext)
+      try {
+        accessSync(candidate, process.platform === 'win32' ? constants.F_OK : constants.X_OK)
+        if (statSync(candidate).isFile()) return candidate
+      } catch { /* Try next directory */ }
+    }
+  }
+  return null
+}
+
+/** Cancel the whole process group, including tools launched by the CLI. */
 export async function* processJson(
-  executable: string, args: string[], config: AgentConfig, signal: AbortSignal, input: string,
+  executable: string, args: string[], cwd: string | undefined, env: NodeJS.ProcessEnv, signal: AbortSignal,
+  input: string | ((stdin: Writable) => void),
 ): AsyncGenerator<Record<string, unknown>> {
   signal.throwIfAborted()
   const useGroup = process.platform !== 'win32'
-  const baseEnv = { ...process.env, ...config.env }
-  const env = config.env.PATH !== undefined ? baseEnv : { ...baseEnv, PATH: augmentedPath(baseEnv) }
   const child = spawn(executable, args, {
-    cwd: config.cwd, env, detached: useGroup, stdio: ['pipe', 'pipe', 'pipe'],
+    cwd, env, detached: useGroup, stdio: ['pipe', 'pipe', 'pipe'],
   })
   let stderr = ''
   let spawnError: Error | undefined
   let forceKill: NodeJS.Timeout | undefined
   let exited = false
-  const exit = new Promise<{ code: number | null; signal: string | null }>(resolve => {
+  const exit = new Promise<{ code: number | null; signal: string | null }>(resolveExit => {
     child.once('error', (error: Error) => { spawnError = error })
-    child.once('close', (code, signal) => { exited = true; resolve({ code, signal }) })
+    child.once('close', (code, exitSignal) => { exited = true; resolveExit({ code, signal: exitSignal }) })
   })
 
   function kill(sig: NodeJS.Signals) {
@@ -73,20 +108,22 @@ export async function* processJson(
 
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-4096) })
   child.stdin.on('error', () => {})
-  child.stdin.end(input)
   signal.addEventListener('abort', abort, { once: true })
   if (signal.aborted) abort()
   const decoder = new StringDecoder('utf8')
   let buffer = ''
+
   function parseLine(line: string) {
     if (line.length > 1_000_000) throw new Error('Driver output line exceeded the limit')
     let value: unknown
-    try { value = JSON.parse(line) } catch { throw new Error('Expected valid JSONL from the driver') }
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected a JSONL object from the driver')
+    try { value = JSON.parse(line) } catch { throw new Error('Expected valid JSONL from the CLI') }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected a JSONL object from the CLI')
     return value as Record<string, unknown>
   }
 
   try {
+    if (typeof input === 'string') child.stdin.end(input)
+    else input(child.stdin)
     for await (const chunk of child.stdout) {
       signal.throwIfAborted()
       buffer += decoder.write(chunk as Buffer)
@@ -102,7 +139,7 @@ export async function* processJson(
     if (spawnError) {
       throw new Error((spawnError as NodeJS.ErrnoException).code === 'ENOENT'
         ? `Could not start ${executable}. Check that the executable and working directory exist.`
-        : `Could not start ${executable}`, { cause: spawnError })
+        : `Could not start CLI "${executable}"`, { cause: spawnError })
     }
     if (result.code !== 0) {
       const sanitized = stderr.trim()
@@ -120,7 +157,6 @@ export async function* processJson(
       await exit
     }
     if (forceKill) {
-      // The leader may exit while children continue running in the same group.
       clearTimeout(forceKill)
       kill('SIGKILL')
     }

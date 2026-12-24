@@ -30,7 +30,7 @@
   <div class="connection-banner" class:connected={banner === 'connected'} role="status" aria-live="polite">
     {#if banner === 'reconnecting'}
       <WifiOff size={15} aria-hidden="true" />
-      <span>连接已断开，正在重连…{workspace.pending.length ? ` · ${workspace.pending.length} 条消息待发送` : ''}</span>
+      <span>连接已断开，正在重连…{workspace.outbox.pending.length ? ` · ${workspace.outbox.pending.length} 条消息待发送` : ''}</span>
     {:else}
       <CheckCircle2 size={15} aria-hidden="true" />
       <span>已重新连接</span>

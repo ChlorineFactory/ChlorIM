@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { and, desc, eq, isNull, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { messageMentions } from '@chiorim/shared'
 import type { InboxItem, User } from '@chiorim/shared'
 import type { App, Services } from './app.js'
 import { channelMembers, channels, inboxItems, messages, users } from './db.js'
@@ -33,6 +34,8 @@ export function createInboxService(
     allowSelf?: boolean
   }) {
     if (!input.allowSelf && input.userId === input.actorId) return
+    const room = db.select().from(channels).where(eq(channels.id, input.channelId)).get()
+    if (!room || !permissions.has(input.userId, room, 'view_channel')) return false
     const row = db.insert(inboxItems).values({
       id: randomUUID(),
       user_id: input.userId,
@@ -51,6 +54,7 @@ export function createInboxService(
         .run()
     }
     realtime.direct(input.userId, { type: 'inbox.created', item: toDto(row) })
+    return true
   }
 
   function recordForMessage(room: ChannelRow, message: MessageRow, sender: User) {
@@ -61,7 +65,7 @@ export function createInboxService(
 
     const notified = new Set<string>()
     const excerpt = message.content.trim().slice(0, 200) || '[附件]'
-    const tokens = new Set([...message.content.matchAll(/(?:^|\s)@([a-zA-Z0-9_-]{2,32})/g)].map(m => m[1].toLowerCase()))
+    const tokens = messageMentions(message.content)
 
     // 1. @all / @here mentions (only if sender has mention_everyone)
     if ((tokens.has('all') || tokens.has('here') || tokens.has('everyone')) && permissions.has(sender.id, room, 'mention_everyone')) {
@@ -107,24 +111,6 @@ export function createInboxService(
     }
   }
 
-  function recordApproval(room: ChannelRow, messageId: string, botId: string, title: string) {
-    const memberIds = db.select({ id: channelMembers.user_id }).from(channelMembers)
-      .where(eq(channelMembers.channel_id, room.id)).all().map(r => r.id)
-    const humans = db.select({ id: users.id }).from(users)
-      .where(and(eq(users.kind, 'human'), eq(users.disabled, false))).all()
-      .filter(u => memberIds.includes(u.id) && permissions.has(u.id, room, 'view_channel'))
-    for (const h of humans) {
-      addItem({
-        userId: h.id,
-        kind: 'approval',
-        channelId: room.id,
-        messageId,
-        actorId: botId,
-        excerpt: `⚠️ ${title}`,
-      })
-    }
-  }
-
   function clearChannelMentions(userId: string, channelId: string) {
     db.update(channelMembers).set({ mention_count: 0 })
       .where(and(eq(channelMembers.channel_id, channelId), eq(channelMembers.user_id, userId))).run()
@@ -132,7 +118,7 @@ export function createInboxService(
       .where(and(eq(inboxItems.user_id, userId), eq(inboxItems.channel_id, channelId), isNull(inboxItems.read_at))).run()
   }
 
-  return { toDto, addItem, recordForMessage, recordApproval, clearChannelMentions }
+  return { toDto, addItem, recordForMessage, clearChannelMentions }
 }
 
 export type InboxService = ReturnType<typeof createInboxService>
@@ -145,6 +131,7 @@ export function registerInbox(app: App, { db, inbox, chat }: Services) {
     const rows = db.select().from(inboxItems)
       .where(and(
         eq(inboxItems.user_id, userId),
+        inArray(inboxItems.channel_id, chat.visible(userId).map(room => room.id)),
         unreadOnly ? isNull(inboxItems.read_at) : undefined,
         kind && ['mention', 'reply', 'thread', 'approval', 'task', 'reminder'].includes(kind) ? eq(inboxItems.kind, kind as InboxItem['kind']) : undefined,
       ))
@@ -181,7 +168,8 @@ export function registerInbox(app: App, { db, inbox, chat }: Services) {
   app.post('/api/inbox/:id/read', c => {
     const userId = c.get('user').id
     const updated = db.update(inboxItems).set({ read_at: Date.now() })
-      .where(and(eq(inboxItems.id, c.req.param('id')), eq(inboxItems.user_id, userId)))
+      .where(and(eq(inboxItems.id, c.req.param('id')), eq(inboxItems.user_id, userId),
+        inArray(inboxItems.channel_id, chat.visible(userId).map(room => room.id))))
       .returning().get()
     if (!updated) fail(404, 'INBOX_NOT_FOUND', 'Inbox item not found')
     return c.json(inbox.toDto(updated))

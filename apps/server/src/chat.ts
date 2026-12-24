@@ -5,6 +5,7 @@ import type { Channel, ClientDown, Message, ReactionSummary, SendMessageRequest,
 import { bots, channelMembers, channelPins, channels, messageEdits, messages, queuedRuns, reactions, stickers, users, workspaces } from './db.js'
 import type { ChannelRow, Database, MessageRow, UserRow, WorkspaceRow } from './db.js'
 import { fail } from './errors.js'
+import { requireAttachments } from './upload-access.js'
 import type { InboxService } from './inbox.js'
 import type { PermissionService } from './permissions.js'
 
@@ -71,7 +72,7 @@ export function createChat(
   }
 
   function manageChannel(id: string, user: User) {
-    const channel = user.is_admin ? channelRow(id) : access(id, user.id)
+    const channel = access(id, user.id)
     if (!user.is_admin && channel.created_by !== user.id && !permissions?.has(user.id, channel, 'manage_channel')) {
       fail(403, 'FORBIDDEN', 'Channel owner or administrator required')
     }
@@ -98,7 +99,9 @@ export function createChat(
   }
 
   function defaultWorkspaceId() {
-    return db.select({ id: workspaces.id }).from(workspaces).orderBy(workspaces.created_at, workspaces.id).get()?.id ?? null
+    return db.select({ id: workspaces.id }).from(workspaces)
+      .where(and(isNull(workspaces.host_bot_id), isNull(workspaces.work_dir)))
+      .orderBy(workspaces.created_at, workspaces.id).get()?.id ?? null
   }
 
   function createWorkspace(owner: string, data: {
@@ -124,6 +127,15 @@ export function createChat(
     }).returning().get()
   }
 
+  function workspaceBridge(row: ChannelRow) {
+    const workspace = row.workspace_id ? workspaceRow(row.workspace_id) : undefined
+    if (!workspace?.host_bot_id) return null
+    const device = db.select({ mode: bots.mode, disabled: users.disabled }).from(bots)
+      .innerJoin(users, eq(users.id, bots.user_id)).where(eq(bots.user_id, workspace.host_bot_id)).get()
+    if (!device || device.disabled || device.mode === 'provider') fail(503, 'DEVICE_OFFLINE', 'Workspace device is unavailable')
+    return device.mode === 'bridge' ? workspace.host_bot_id : null
+  }
+
   function effectiveWorkDir(row: ChannelRow) {
     if (row.type === 'dm') return null
     const ws = row.workspace_id ? db.select({ work_dir: workspaces.work_dir }).from(workspaces).where(eq(workspaces.id, row.workspace_id)).get() : undefined
@@ -135,11 +147,13 @@ export function createChat(
     const peerId = row.type === 'dm' ? ids.find(id => id !== userId) : undefined
     const peer = peerId ? db.select().from(users).where(eq(users.id, peerId)).get() : undefined
     const read = membership(row.id, userId)
-    const counts = db.select({
-      last: sql<number | null>`max(${messages.created_at})`,
-      unread: sql<number>`count(case when ${messages.author_id} <> ${userId} and
-        ${messages.id} > ${read?.last_read_message_id ?? ''} then 1 end)`,
-    }).from(messages).where(eq(messages.channel_id, row.id)).get()!
+    // Keep the indexed max lookup separate from the unread suffix. A combined
+    // MAX + COUNT(CASE ...) scans the full room even when everything is read.
+    const channelMatch = eq(messages.channel_id, row.id)
+    const last = db.select({ at: sql<number | null>`max(${messages.created_at})` })
+      .from(messages).where(channelMatch).get()!.at
+    const unread = db.select({ count: sql<number>`count(*)` }).from(messages).where(and(channelMatch,
+      gt(messages.id, read?.last_read_message_id ?? ''), sql`${messages.author_id} <> ${userId}`)).get()!.count
     const latestMsg = db.select({
       content: messages.content,
       webhook_name: messages.webhook_name,
@@ -155,8 +169,8 @@ export function createChat(
       effective_work_dir: effectiveWorkDir(row),
       dm_peer: peer ? publicUser(peer) : null,
       member_count: ids.length,
-      unread_count: counts.unread,
-      last_message_at: counts.last,
+      unread_count: unread,
+      last_message_at: last,
       pinned_count,
       muted: read?.muted ?? false,
       starred: read?.starred ?? false,
@@ -166,6 +180,11 @@ export function createChat(
       last_message_author: latestMsg ? (latestMsg.webhook_name ?? latestMsg.author_name) : null,
       my_permissions,
     }
+  }
+
+  function visibleMembers(id: string) {
+    const room = channelRow(id)
+    return memberIds(id).filter(uid => !permissions || permissions.has(uid, room, 'view_channel'))
   }
 
   function notifyChannel(id: string) {
@@ -184,7 +203,15 @@ export function createChat(
       .where(and(inArray(users.id, distinct), or(eq(users.kind, 'human'), isNotNull(bots.user_id)))).all()
     if (found.length !== distinct.length) fail(400, 'USER_NOT_FOUND', 'A channel member does not exist')
     db.insert(channelMembers).values(distinct.map(user_id => ({ channel_id: id, user_id, joined_at: when })))
-      .onConflictDoNothing().run()
+      .onConflictDoUpdate({ target: [channelMembers.channel_id, channelMembers.user_id], set: { explicit_member: true } }).run()
+  }
+
+  // A permission overwrite can authorize reading or writing without an invite.
+  // Keep the user's cursor but do not promote that access to permanent membership.
+  function ensureCursor(channelId: string, userId: string) {
+    if (membership(channelId, userId)) return
+    db.insert(channelMembers).values({ channel_id: channelId, user_id: userId,
+      joined_at: Date.now(), explicit_member: false }).onConflictDoNothing().run()
   }
 
   function createChannel(owner: string, data: { type: ChannelRow['type']; name: string; topic?: string; system_context?: string; workspace_id?: string | null; work_dir?: string | null; dm_key?: string }, ids: string[]) {
@@ -354,6 +381,7 @@ export function createChat(
       permissions.requirePerm(user.id, channel, 'send_messages', '你没有权限在此频道发送消息')
       if (input.attachments?.length) permissions.requirePerm(user.id, channel, 'attach_files', '你没有权限在此频道上传附件')
     }
+    requireAttachments(db, user.id, input.attachments)
     if (channel.slow_mode_seconds > 0 && user.kind === 'human' && !user.is_admin && !permissions?.has(user.id, channel, 'manage_channel')) {
       const latest = db.select({ created_at: messages.created_at }).from(messages)
         .where(and(eq(messages.channel_id, channel.id), eq(messages.author_id, user.id)))
@@ -363,8 +391,7 @@ export function createChat(
         if (waitMs > 0) fail(429, 'SLOW_MODE', `慢速模式已开启，请等待 ${Math.ceil(waitMs / 1000)} 秒后再发送`)
       }
     }
-    // Ensure a role-granted user has a channel_members row for read cursors & preferences.
-    if (!membership(channelId, user.id)) addMembers(channelId, [user.id])
+    ensureCursor(channelId, user.id)
     root(channelId, input.thread_root_id)
     const quote = input.reply_to_id ? messageInChannel(channelId, input.reply_to_id) : undefined
     const hasBoardFields = input.board_status != null || input.board_stage != null || input.board_priority != null
@@ -432,7 +459,7 @@ export function createChat(
   function read(userId: string, channelId: string, messageId: string) {
     const room = access(channelId, userId)
     messageInChannel(channelId, messageId)
-    if (!membership(channelId, userId)) addMembers(channelId, [userId])
+    ensureCursor(channelId, userId)
     advanceRead(userId, channelId, messageId)
     inbox?.clearChannelMentions(userId, channelId)
     publish({ type: 'read.updated', channel_id: channelId, user_id: userId, last_read_message_id: messageId }, channelId)
@@ -459,8 +486,8 @@ export function createChat(
   }
 
   return {
-    workspaceRow, listWorkspaces, defaultWorkspaceId, createWorkspace, effectiveWorkDir,
-    membership, access, manageChannel, visible, memberIds, channelRow, channelDto, notifyChannel, addMembers, createChannel, dm, groupDm,
+    workspaceRow, listWorkspaces, defaultWorkspaceId, createWorkspace, effectiveWorkDir, workspaceBridge,
+    membership, access, manageChannel, visible, memberIds, visibleMembers, channelRow, channelDto, notifyChannel, addMembers, ensureCursor, createChannel, dm, groupDm,
     messageRow, messageInChannel, dto, reactionSummary, root, listMessages, around, pinRows, refreshPins, addPin,
     insert, created, send, validateBoardStatus, read, readAll, notifyViewer, memberBots,
     setOnMessageCreated, syncFts, deleteFts,

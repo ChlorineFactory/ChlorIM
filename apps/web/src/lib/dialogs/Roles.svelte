@@ -79,11 +79,11 @@
   }
 
   async function pickRole(role: Role) {
-    if (role.id !== activeId && await workspace.canLeaveSettings()) selectRole(role)
+    if (role.id !== activeId && await workspace.settings.canLeave()) selectRole(role)
   }
 
   async function pickTab(next: typeof tab) {
-    if (next === tab || (editDirty && !await workspace.canLeaveSettings())) return
+    if (next === tab || (editDirty && !await workspace.settings.canLeave())) return
     if (editDirty) syncDraft(selected)
     tab = next
   }

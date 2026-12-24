@@ -1,5 +1,7 @@
+export const CHIORIM_VERSION = '1.2.0'
 export * from './domain.js'
 export * from './rest.js'
 export * from './ws.js'
 export * from './sse.js'
 export * from './model-options.js'
+export * from './mentions.js'

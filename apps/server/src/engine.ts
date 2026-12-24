@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, inArray } from 'drizzle-orm'
-import { providerReasoningEfforts } from '@chiorim/shared'
-import type { BridgeUp, Delta, Message, MessageBlock, PromptBlock, RunStart, ToolCall, User } from '@chiorim/shared'
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { messageMentions, providerReasoningEfforts } from '@chiorim/shared'
+import type { BridgeUp, Delta, Message, MessageBlock, PromptBlock, RunStart, SteerSubmission, ToolCall, User } from '@chiorim/shared'
+import type { Steer } from '@chiorim/shared/cli'
+import { RunSteering } from './run-steering.js'
 import { MAX_BOT_HOPS, publicUser } from './chat.js'
 import type { createChat } from './chat.js'
 import { bots, botSessions, channels, messages, providers, queuedRuns, users } from './db.js'
@@ -23,15 +25,22 @@ import { conversationScope, runtimeSelectionAvailable, sessionModelSelection } f
 import { visionImages } from './vision.js'
 
 export { MAX_BOT_HOPS } from './chat.js'
+const BRIDGE_LOST = '设备连接中断，执行结果未确认。请检查项目状态后再决定是否重试。'
 const IDLE_TIMEOUT = 5 * 60_000
 const MAX_TOTAL_DURATION = 30 * 60_000
 const MAX_OUTPUT = 4_000_000
 
-function withAttachmentNames(content: string, blocks: MessageBlock[]) {
+function agentPrompt(content: string, blocks: MessageBlock[]) {
+  const parts = content ? [content] : []
   const names = blocks.flatMap(block => block.type === 'attachment' ? [block.name] : [])
-  if (!names.length) return content
-  const suffix = `[Attachments: ${names.join(', ')}]`
-  return content ? content + '\n' + suffix : suffix
+  if (names.length) parts.push('[Attachments: ' + names.join(', ') + ']')
+  for (const block of blocks) {
+    if (block.type !== 'code_quote') continue
+    // Quote the exact snapshot the sender reviewed, never reopen a user-supplied path.
+    const location = block.rel_path + '#L' + block.start_line + (block.end_line > block.start_line ? '-L' + block.end_line : '')
+    parts.push('[Code quote: ' + location + ']\n' + block.snippet + '\n[/Code quote]')
+  }
+  return parts.join('\n')
 }
 
 type Run = {
@@ -42,6 +51,7 @@ type Run = {
   triggerMessageId: string
   controller: AbortController
   bridge?: BridgeConnection
+  steering?: RunSteering
   timer?: NodeJS.Timeout
   startedAt: number
   flush?: NodeJS.Timeout
@@ -51,6 +61,7 @@ type Run = {
   history: MessageRow[]
   hops: number
   model: string | null
+  remote: boolean
   checkRuntimeModel: boolean
   promptChars: number
   inputTokens: number
@@ -96,6 +107,11 @@ export function createEngine(
         existing.queued += 1
       }
     }
+    for (const row of db.select({ bot: queuedRuns.bot_id, count: sql<number>`count(*)` }).from(queuedRuns)
+      .where(eq(queuedRuns.channel_id, channelId)).groupBy(queuedRuns.bot_id).all()) {
+      const run = grouped.get(row.bot)
+      if (run) run.queued += row.count
+    }
     realtime.publish({ type: 'channel.activity', channel_id: channelId, runs: [...grouped.values()] }, channelId)
   }
 
@@ -111,6 +127,12 @@ export function createEngine(
   function finish(run: Run, status: 'done' | 'aborted' | 'error', error?: string, external?: string) {
     if (active.get(run.request.message_id) !== run) return
     active.delete(run.request.message_id)
+    if (run.steering) {
+      run.steering.close()
+      const { entries } = run.steering.block
+      if (!entries.length) run.blocks = run.blocks.filter(block => block.type !== 'steering')
+      for (const entry of entries) if (entry.status === 'queued') run.promptChars += entry.text.length
+    }
     byRunId.delete(run.request.run_id)
     if (run.timer) clearTimeout(run.timer)
     if (run.flush) clearTimeout(run.flush)
@@ -159,7 +181,7 @@ export function createEngine(
       if (status === 'done') {
         externalNotifier?.(dto)
         if (push) {
-          const humans = chat.memberIds(run.channelId).filter(uid => uid !== run.botId)
+          const humans = chat.visibleMembers(run.channelId).filter(uid => uid !== run.botId)
           if (humans.length && (durationMs >= 2000 || dto.content.includes('@'))) {
             push.notifyUsers(humans, {
               title: `${dto.author.display_name} 已完成回复`,
@@ -182,18 +204,23 @@ export function createEngine(
       }
     }
     if (head && queue?.length && !closed) queueMicrotask(() => start(queue[0]))
+    else if (head && run.remote && !closed) queueMicrotask(() => drainQueued(run.botId, run.request))
   }
 
   function armIdleTimer(run: Run) {
     if (run.timer) clearTimeout(run.timer)
-    const remaining = Math.max(1000, MAX_TOTAL_DURATION - (Date.now() - run.startedAt))
-    run.timer = setTimeout(() => finish(run, 'error', 'Bot run timed out'), Math.min(IDLE_TIMEOUT, remaining))
+    const remaining = MAX_TOTAL_DURATION - (Date.now() - run.startedAt)
+    if (remaining <= 0) return finish(run, 'error', '任务超过 30 分钟，已停止。')
+    run.timer = setTimeout(() => finish(run, 'error', remaining <= IDLE_TIMEOUT
+      ? '任务超过 30 分钟，已停止。' : '超过 5 分钟未收到输出，已停止。'), Math.min(IDLE_TIMEOUT, remaining))
   }
 
   function applyDelta(run: Run, event: Delta) {
     if (active.get(run.request.message_id) !== run) return
     armIdleTimer(run)
-    const { part, tool, delta, prompt } = event
+    if (run.controller.signal.aborted) return
+    const { part, tool, delta } = event
+    const prompt = event.prompt ? { ...event.prompt, responder_id: run.request.sender.id } : undefined
     run.size += (delta?.length ?? 0) + (tool ? JSON.stringify(tool).length : 0) + (prompt ? JSON.stringify(prompt).length : 0)
     if (run.size > MAX_OUTPUT) {
       finish(run, 'error', 'Bot output exceeded the limit')
@@ -230,11 +257,14 @@ export function createEngine(
       if (saved) {
         const dto = chat.dto(saved)
         externalNotifier?.(dto)
-        const roomRow = db.select().from(channels).where(eq(channels.id, run.channelId)).get()
-        if (roomRow) inbox?.recordApproval(roomRow, saved.id, run.botId, prompt.title)
-        if (push) {
-          const humans = chat.memberIds(run.channelId).filter(uid => uid !== run.botId)
-          push.notifyUsers(humans, {
+        const responder = db.select().from(users).where(eq(users.id, run.request.sender.id)).get()
+        const room = db.select().from(channels).where(eq(channels.id, run.channelId)).get()
+        const access = room && permissions?.resolveChannelPermissions(run.request.sender.id, room)
+        if (room && responder?.kind === 'human' && !responder.disabled && access?.has('view_channel')
+          && access.has('send_messages') && access.has('trigger_bots')) {
+          inbox?.addItem({ userId: responder.id, kind: 'approval', channelId: room.id, messageId: saved.id,
+            actorId: run.botId, excerpt: '⚠️ ' + prompt.title })
+          push?.notifyUsers([responder.id], {
             title: `⚠️ 需要确认：${prompt.title.slice(0, 60)}`,
             body: prompt.description?.slice(0, 120) || 'Agent 正在等待你的审批或选择',
             url: `/?channel=${encodeURIComponent(run.channelId)}&message=${encodeURIComponent(saved.id)}`,
@@ -253,36 +283,72 @@ export function createEngine(
     }, 200)
   }
 
+  function enableSteering(run: Run, send: Steer) {
+    if (active.get(run.request.message_id) !== run || run.steering) return
+    function publish() {
+      const row = persist(run)
+      if (row) realtime.publish({ type: 'message.updated', message: chat.dto(row) }, run.channelId)
+    }
+    run.steering = new RunSteering(run.request.run_id, run.request.sender.id, send, publish)
+    run.blocks.push(run.steering.block)
+    publish()
+  }
+
+  function steer(actor: User, messageId: string, { run_id, ...input }: SteerSubmission) {
+    const row = chat.messageRow(messageId)
+    const room = chat.access(row.channel_id, actor.id)
+    permissions?.requirePerm(actor.id, room, 'send_messages')
+    permissions?.requirePerm(actor.id, room, 'trigger_bots')
+    const run = active.get(messageId)
+    if (!run?.steering || run.request.run_id !== run_id || room.archived_at) fail(409, 'STEER_UNAVAILABLE', '任务未就绪或已经结束。')
+    if (actor.kind !== 'human' || actor.id !== run.request.sender.id) fail(403, 'FORBIDDEN', '只有任务发起人可以追加指令。')
+    if (governance?.evaluatePolicy(run.workspaceId, run.channelId, input.text).action === 'deny') {
+      fail(403, 'STEER_DENIED', '追加指令被频道命令策略拒绝。')
+    }
+    return run.steering.submit(input)
+  }
+
+  function canReceiveInput(run: Run) {
+    const runtime = run.bridge?.runtime
+    if (!runtime || runtime.driver === 'pi') return false
+    // Older Hermes adapters did not advertise this capability. The Node
+    // daemon's CLI drivers cannot consume run.input, even for quote replies.
+    return runtime.interactive_input ?? ((runtime.driver === 'hermes' && runtime.session_model_options === undefined)
+      || run.blocks.some(block => block.type === 'prompt' && !block.resolved_value))
+  }
+
   function deliverRunInput(run: Run, actor: User, value: string, promptId?: string, label?: string) {
-    if (!run.bridge) fail(409, 'NOT_INTERACTIVE', 'This active run cannot receive interactive input')
-    const targetPrompt = promptId
-      ? run.blocks.find(block => block.type === 'prompt' && block.id === promptId)
-      : [...run.blocks].reverse().find(block => block.type === 'prompt' && !block.resolved_value)
-    if (targetPrompt && targetPrompt.type === 'prompt') {
+    if (!run.bridge || !canReceiveInput(run)) fail(409, 'NOT_INTERACTIVE', 'This active run cannot receive interactive input')
+    if (actor.kind !== 'human' || actor.id !== run.request.sender.id) fail(403, 'FORBIDDEN', '只有任务发起人可以回应。')
+    const targetPrompt = [...run.blocks].reverse().find((block): block is PromptBlock & { type: 'prompt' } =>
+      block.type === 'prompt' && !block.resolved_value && (!promptId || block.id === promptId))
+    if (promptId && !targetPrompt) fail(409, 'PROMPT_EXPIRED', '问题已处理或已过期。')
+    if (!value.trim() || value.length > (targetPrompt ? 4000 : 60_000)) fail(400, 'INVALID_INPUT', '请输入有效的回复。')
+    if (governance?.evaluatePolicy(run.workspaceId, run.channelId, value).action === 'deny') {
+      fail(403, 'INPUT_DENIED', '回复被频道命令策略拒绝。')
+    }
+    armIdleTimer(run)
+    if (run.controller.signal.aborted) fail(409, 'RUN_NOT_ACTIVE', '任务已结束。')
+    if (!writeSocket(run.bridge.ws, {
+      type: 'run.input', run_id: run.request.run_id, prompt_id: targetPrompt?.id, content: value,
+      sender: { id: actor.id, username: actor.username, display_name: actor.display_name },
+    })) fail(503, 'DEVICE_OFFLINE', BRIDGE_LOST)
+    if (targetPrompt) {
       const matched = targetPrompt.options.find(opt => opt.value === value || opt.label === value)
       targetPrompt.resolved_value = value
-      targetPrompt.resolved_label = label ?? matched?.label ?? value
+      targetPrompt.resolved_label = matched?.label ?? label
       targetPrompt.resolved_by = actor.display_name
       const updated = persist(run)
       if (updated) realtime.publish({ type: 'message.updated', message: chat.dto(updated) }, run.channelId)
-    }
-    // Reset idle timeout so long interactive sessions do not time out right after user responds.
-    armIdleTimer(run)
-    if (!writeSocket(run.bridge.ws, {
-      type: 'run.input',
-      run_id: run.request.run_id,
-      prompt_id: targetPrompt?.type === 'prompt' ? targetPrompt.id : promptId,
-      content: value,
-      sender: { id: actor.id, username: actor.username, display_name: actor.display_name },
-    })) {
-      fail(503, 'DEVICE_OFFLINE', 'Bridge connection lost')
     }
     return chat.dto(chat.messageRow(run.request.message_id))
   }
 
   function respond(actor: User, messageId: string, input: { prompt_id?: string; value: string; label?: string }) {
     const row = chat.messageRow(messageId)
-    chat.access(row.channel_id, actor.id)
+    const room = chat.access(row.channel_id, actor.id)
+    permissions?.requirePerm(actor.id, room, 'send_messages')
+    permissions?.requirePerm(actor.id, room, 'trigger_bots')
     const run = active.get(messageId)
     if (!run || !run.bridge) fail(409, 'RUN_NOT_ACTIVE', 'This prompt is no longer active')
     return deliverRunInput(run, actor, input.value, input.prompt_id, input.label)
@@ -326,7 +392,7 @@ export function createEngine(
       }, {
         CHIORIM_TRIGGER_MESSAGE_ID: run.triggerMessageId,
         ...(run.workspaceId ? { CHIORIM_WORKSPACE_ID: run.workspaceId } : {}),
-      })
+      }, send => enableSteering(run, send))
       finish(run, 'done', undefined, external)
     } catch (error) {
       if (!run.controller.signal.aborted) {
@@ -359,15 +425,16 @@ export function createEngine(
 
   async function runBridge(run: Run, bot: BotRow, bridge: BridgeConnection) {
     if (run.checkRuntimeModel && !await validateRuntimeModel(run, bot)) return
-    if (realtime.bridges.get(run.botId) !== bridge) return finish(run, 'error', 'Bridge connection lost')
+    if (realtime.bridges.get(run.botId) !== bridge) return finish(run, 'error', BRIDGE_LOST)
     const session = db.select().from(botSessions).where(and(
       eq(botSessions.bot_id, run.botId), eq(botSessions.scope_key, run.request.scope_key),
     )).get()
     run.bridge = bridge
-    const payload = { ...run.request, external_session_id: session?.external_session_id }
+    const payload = { ...run.request, external_session_id: session?.external_session_id,
+      pi_steering: bridge.runtime?.driver === 'pi' && bridge.runtime.pi_steering || undefined }
     run.history = []
     run.request.context = []
-    if (!writeSocket(bridge.ws, payload)) finish(run, 'error', 'Bridge connection lost')
+    if (!writeSocket(bridge.ws, payload)) finish(run, 'error', BRIDGE_LOST)
   }
 
   function start(run?: Run) {
@@ -395,7 +462,7 @@ export function createEngine(
     if (bot.mode === 'local') { void runLocal(run, bot); return }
     const bridge = realtime.bridges.get(run.botId)
     if (!bridge?.runtime) return finish(run, 'error', 'Bot is offline. Check the local chior-bridge service.')
-    void runBridge(run, bot, bridge).catch(() => finish(run, 'error', 'Bridge connection lost'))
+    void runBridge(run, bot, bridge).catch(() => finish(run, 'error', BRIDGE_LOST))
   }
 
   function dispatch(room: ChannelRow, bot: BotRow, row: MessageRow, source: MessageRow, sender: User) {
@@ -413,10 +480,11 @@ export function createEngine(
         }
       }
     }
+    const prompt = agentPrompt(source.content, source.blocks_json)
     const context = history.map(entry => {
       const { author, content, created_at } = chat.dto(entry)
       return { author_username: author.username, author_name: author.display_name, author_kind: author.kind,
-        content: withAttachmentNames(content.slice(0, 60_000), entry.blocks_json), created_at }
+        content: entry.id === source.id ? prompt : agentPrompt(content.slice(0, 60_000), entry.blocks_json.filter(block => block.type !== 'code_quote')), created_at }
     })
     const workDir = chat.effectiveWorkDir(room)
     const sharedMemory = buildMemoryContext(db, room.workspace_id, room.id)
@@ -433,7 +501,7 @@ export function createEngine(
       ].join('\n')
       : ''
     const contextNotes = [room.system_context, sharedMemory, skillContext, workDir ? `Workspace directory: ${workDir}` : '', actionGuide].filter(Boolean).join('\n\n')
-    const promptChars = contextNotes.length + context.reduce((n, c) => n + c.content.length, 0) + source.content.length
+    const promptChars = contextNotes.length + context.reduce((n, c) => n + c.content.length, 0) + prompt.length
     const scope = conversationScope(room.id, row.thread_root_id)
     const selection = sender.kind === 'human' && (!permissions || permissions.has(sender.id, room, 'trigger_bots'))
       ? sessionModelSelection(db, sender.id, bot.user_id, scope) : undefined
@@ -448,7 +516,7 @@ export function createEngine(
       request: {
         type: 'run.start', run_id: randomUUID(), message_id: row.id, channel_id: room.id, thread_root_id: row.thread_root_id,
         scope_key: scope, model, reasoning_effort: effort,
-        prompt: withAttachmentNames(source.content, source.blocks_json), context,
+        prompt, context,
         channel_context: contextNotes || undefined,
         work_dir: workDir ?? undefined,
         sender: { id: sender.id, username: sender.username, display_name: sender.display_name },
@@ -456,6 +524,7 @@ export function createEngine(
       botId: bot.user_id, channelId: room.id, workspaceId: room.workspace_id, triggerMessageId: source.id,
       controller: new AbortController(), startedAt: Date.now(), content: '', blocks: [], size: 0, history, hops: row.bot_hop_count,
       model: model ?? (bot.mode === 'bridge' ? null : bot.model) ?? bot.driver_hint ?? bot.mode,
+      remote: bot.mode === 'bridge',
       checkRuntimeModel: bot.mode !== 'provider' && Boolean(selection?.model || effort),
       promptChars, inputTokens: 0, outputTokens: 0,
     }
@@ -473,7 +542,7 @@ export function createEngine(
     const room = chat.channelRow(source.channel_id)
     const sender = chat.dto(source).author
     if (sender.kind === 'human' && permissions && !permissions.has(sender.id, room, 'trigger_bots')) return
-    const mentions = new Set([...source.content.matchAll(/(?:^|\s)@([a-zA-Z0-9_-]{2,32})/g)].map(match => match[1].toLowerCase()))
+    const mentions = messageMentions(source.content)
 
     // If a human replies directly to an active streaming Bridge run (via quote-reply or while it has an unresolved interactive prompt),
     // route the message immediately as run.input instead of deadlocking behind the active run in the serial queue.
@@ -482,11 +551,11 @@ export function createEngine(
       const memberMap = new Map(chat.memberBots(room.id).map(item => [item.user.id, item]))
       const quotedRun = source.reply_to_id ? active.get(source.reply_to_id) : undefined
       let interactiveRun: Run | undefined
-      if (quotedRun && quotedRun.bridge && quotedRun.channelId === room.id && quotedRun.request.scope_key === scope) {
+      if (quotedRun && quotedRun.request.sender.id === sender.id && canReceiveInput(quotedRun) && quotedRun.channelId === room.id && quotedRun.request.scope_key === scope) {
         interactiveRun = quotedRun
-      } else {
+      } else if (!source.reply_to_id) {
         const waiting = [...active.values()].filter(run =>
-          run.bridge && run.channelId === room.id && run.request.scope_key === scope
+          run.request.sender.id === sender.id && canReceiveInput(run) && run.channelId === room.id && run.request.scope_key === scope
           && run.blocks.some(block => block.type === 'prompt' && !block.resolved_value))
         if (waiting.length === 1) {
           const only = waiting[0]
@@ -501,7 +570,8 @@ export function createEngine(
           })
         }
       }
-      if (interactiveRun) {
+      // run.input is a short prompt response, not a place to drop a code review.
+      if (interactiveRun && !source.blocks_json.some(block => block.type === 'code_quote' || block.type === 'attachment')) {
         const botUsername = memberMap.get(interactiveRun.botId)?.user.username
         const cleaned = botUsername
           ? source.content.replace(new RegExp(`^(?:@${botUsername}\\b[\\s,，:：]*)+`, 'i'), '').trim() || source.content.trim()
@@ -518,7 +588,6 @@ export function createEngine(
         (bot.trigger_policy !== 'dm_only' && (bot.trigger_policy === 'always' || mentions.has(user.username)))))
     if (!candidates.length) return
     for (const { bot } of candidates) {
-      const offline = bot.mode === 'bridge' && !realtime.runtime(bot.user_id)
       const row = chat.insert({
         channel_id: room.id, thread_root_id: source.thread_root_id, author_id: bot.user_id, reply_to_id: source.id,
         status: 'streaming', bot_hop_count: source.bot_hop_count + 1,
@@ -526,50 +595,66 @@ export function createEngine(
         council_group_id: options?.councilGroupId ?? null,
         error_message: null,
       })
-      if (offline) {
-        db.insert(queuedRuns).values({
-          message_id: row.id, bot_id: bot.user_id, channel_id: room.id,
-          source_message_id: source.id, sender_id: sender.id, created_at: Date.now(),
-        }).run()
-        chat.created(row)
-      } else {
-        chat.created(row)
-        dispatch(room, bot, row, source, sender)
-      }
+      const deferred = deferBridge(bot, row, source, sender)
+      chat.created(row)
+      if (!deferred) dispatch(room, bot, row, source, sender)
     }
   }
 
-  function drainQueued(botId: string) {
-    if (closed || !realtime.runtime(botId)) return
-    const pending = db.select().from(queuedRuns)
-      .where(eq(queuedRuns.bot_id, botId))
+  // Only not-yet-dispatched remote work can survive a restart. In particular,
+  // never put a task back in this table after attempting to send run.start.
+  function deferBridge(bot: BotRow, row: MessageRow, source: MessageRow, sender: User) {
+    if (bot.mode !== 'bridge') return false
+    const scope = conversationScope(row.channel_id, row.thread_root_id)
+    if (realtime.runtime(bot.user_id) && !queues.has(bot.user_id + '/' + scope)) return false
+    db.insert(queuedRuns).values({
+      message_id: row.id, bot_id: bot.user_id, channel_id: row.channel_id,
+      source_message_id: source.id, sender_id: sender.id, created_at: Date.now(),
+    }).run()
+    publishChannelActivity(row.channel_id)
+    return true
+  }
+
+  function waiting(botId: string, scope?: Pick<RunStart, 'channel_id' | 'thread_root_id'>) {
+    return db.select({ item: queuedRuns, thread: messages.thread_root_id }).from(queuedRuns)
+      .innerJoin(messages, eq(messages.id, queuedRuns.message_id))
+      .where(and(eq(queuedRuns.bot_id, botId), scope && eq(queuedRuns.channel_id, scope.channel_id),
+        scope && (scope.thread_root_id ? eq(messages.thread_root_id, scope.thread_root_id) : isNull(messages.thread_root_id))))
       .orderBy(asc(queuedRuns.created_at), asc(queuedRuns.message_id))
-      .all()
-    for (const item of pending) {
+  }
+
+  function drainQueued(botId: string, scope?: RunStart) {
+    if (closed || !realtime.runtime(botId)) return
+    const query = waiting(botId, scope)
+    const pending = scope ? query.limit(1).all() : query.all()
+    for (const { item, thread } of pending) {
+      if (queues.has(botId + '/' + conversationScope(item.channel_id, thread))) continue
+      const room = db.select().from(channels).where(eq(channels.id, item.channel_id)).get()
+      const target = room ? chat.memberBots(room.id).find(({ user }) => user.id === botId && !user.disabled) : undefined
+      const source = db.select().from(messages).where(eq(messages.id, item.source_message_id)).get()
+      const sender = db.select().from(users).where(eq(users.id, item.sender_id)).get()
+      const access = room && permissions?.resolveChannelPermissions(item.sender_id, room)
+      if (!room || room.archived_at || !target || !source || !sender || sender.disabled || source.channel_id !== room.id
+        || (access && (!access.has('view_channel') || !access.has('send_messages') || !access.has('trigger_bots')))) {
+        abortQueuedRow(item.message_id, '排队期间频道或权限发生变化，任务已取消。')
+        if (scope) queueMicrotask(() => drainQueued(botId, scope))
+        continue
+      }
       const removed = db.delete(queuedRuns).where(eq(queuedRuns.message_id, item.message_id)).returning().get()
       if (!removed) continue
       const row = db.select().from(messages).where(eq(messages.id, item.message_id)).get()
       if (!row || row.status !== 'streaming') continue
-      const room = db.select().from(channels).where(eq(channels.id, item.channel_id)).get()
-      const target = room ? chat.memberBots(room.id).find(({ user }) => user.id === botId && !user.disabled) : undefined
-      const source = db.select().from(messages).where(eq(messages.id, item.source_message_id)).get()
-      const senderRow = db.select().from(users).where(eq(users.id, item.sender_id)).get()
-      if (!room || !target || !source || !senderRow) {
-        const aborted = db.update(messages).set({
-          status: 'aborted', error_message: 'Queued task could no longer be dispatched', updated_at: Date.now(),
-        }).where(eq(messages.id, row.id)).returning().get()
-        if (aborted) realtime.publish({ type: 'message.updated', message: chat.dto(aborted) }, aborted.channel_id)
-        continue
-      }
       realtime.publish({ type: 'message.updated', message: chat.dto(row) }, room.id)
-      dispatch(room, target.bot, row, source, publicUser(senderRow))
+      dispatch(room, target.bot, row, source, publicUser(sender))
     }
   }
 
   function regenerate(actor: User, id: string) {
     if (closed) fail(503, 'SERVER_CLOSING', 'Server is closing')
     const row = chat.messageRow(id)
-    const room = actor.is_admin ? chat.channelRow(row.channel_id) : chat.access(row.channel_id, actor.id)
+    const room = chat.access(row.channel_id, actor.id)
+    permissions?.requirePerm(actor.id, room, 'send_messages')
+    permissions?.requirePerm(actor.id, room, 'trigger_bots')
     if (row.status === 'streaming') fail(409, 'RUN_ACTIVE', 'Abort the run before regenerating this message')
     const target = chat.memberBots(room.id).find(({ user }) => user.id === row.author_id && !user.disabled)
     if (!target) fail(400, 'BOT_UNAVAILABLE', 'A Bot that is enabled and in the channel is required')
@@ -578,19 +663,10 @@ export function createEngine(
     if (!source || source.status !== 'done') fail(409, 'SOURCE_MISSING', 'An available original message is required')
     const updated = db.update(messages).set({ content: '', blocks_json: [], error_message: null,
       status: 'streaming', updated_at: Date.now(), reply_to_id: source.id }).where(eq(messages.id, id)).returning().get()
-    const offline = target.bot.mode === 'bridge' && !realtime.runtime(target.bot.user_id)
-    if (offline) {
-      db.insert(queuedRuns).values({
-        message_id: updated.id, bot_id: target.bot.user_id, channel_id: room.id,
-        source_message_id: source.id, sender_id: actor.id, created_at: Date.now(),
-      }).onConflictDoUpdate({
-        target: queuedRuns.message_id,
-        set: { source_message_id: source.id, sender_id: actor.id, created_at: Date.now() },
-      }).run()
-    }
+    const deferred = deferBridge(target.bot, updated, source, actor)
     const message = chat.dto(updated)
     realtime.publish({ type: 'message.updated', message }, room.id)
-    if (!offline) dispatch(room, target.bot, updated, source, actor)
+    if (!deferred) dispatch(room, target.bot, updated, source, actor)
     return message
   }
 
@@ -605,6 +681,9 @@ export function createEngine(
     for (const run of [...active.values()]) {
       if (run.botId === botId && (!scopeKeys || scopeKeys.has(run.request.scope_key))) finish(run, 'aborted')
     }
+    for (const { item, thread } of waiting(botId).all()) {
+      if (!scopeKeys || scopeKeys.has(conversationScope(item.channel_id, thread))) abortQueuedRow(item.message_id)
+    }
     return db.delete(botSessions).where(and(eq(botSessions.bot_id, botId),
       scopes ? inArray(botSessions.scope_key, scopes) : undefined)).run().changes
   }
@@ -613,21 +692,25 @@ export function createEngine(
     if (!('run_id' in event)) return
     const run = byRunId.get(event.run_id)
     if (!run || run.bridge !== connection) return
+    if (event.type === 'run.steer.ready' && connection.runtime?.driver === 'pi' && connection.runtime.pi_steering) {
+      enableSteering(run, input => realtime.steerBridge(run.botId, connection, event.run_id, input))
+    }
     if (event.type === 'run.delta') applyDelta(run, event)
     if (event.type === 'run.done') finish(run, 'done', undefined, event.external_session_id)
     if (event.type === 'run.error') finish(run, 'error', event.error)
   }
 
   function disconnect(connection: BridgeConnection) {
-    for (const run of [...active.values()]) if (run.bridge === connection) finish(run, 'error', 'Bridge connection lost')
+    for (const run of [...active.values()]) if (run.bridge === connection) finish(run, 'error', BRIDGE_LOST)
   }
 
-  function abortQueuedRow(messageId: string) {
+  function abortQueuedRow(messageId: string, reason?: string) {
     const removed = db.delete(queuedRuns).where(eq(queuedRuns.message_id, messageId)).returning().get()
     if (!removed) return false
-    const updated = db.update(messages).set({ status: 'aborted', updated_at: Date.now() })
+    const updated = db.update(messages).set({ status: 'aborted', error_message: reason ?? null, updated_at: Date.now() })
       .where(eq(messages.id, messageId)).returning().get()
     if (updated) realtime.publish({ type: 'message.updated', message: chat.dto(updated) }, updated.channel_id)
+    publishChannelActivity(removed.channel_id)
     return true
   }
 
@@ -653,6 +736,14 @@ export function createEngine(
   }
 
   function cancelMessages(ids: Set<string>) {
+    // Deleting a source cascades to queued_runs but not to its reply bubble.
+    // Resolve those bubbles before the FK removes the queue entries.
+    const sources = [...ids]
+    for (let i = 0; i < sources.length; i += 500) {
+      const linked = db.select({ id: queuedRuns.message_id }).from(queuedRuns)
+        .where(inArray(queuedRuns.source_message_id, sources.slice(i, i + 500))).all()
+      for (const item of linked) if (!ids.has(item.id)) abortQueuedRow(item.id, '原消息已删除，任务已取消。')
+    }
     for (const id of ids) {
       const run = active.get(id)
       if (run) finish(run, 'aborted')
@@ -706,7 +797,7 @@ export function createEngine(
   }
 
   return {
-    trigger, drainQueued, regenerate, respond, botPostHops, resetSessions, bridgeEvent, disconnect,
+    trigger, drainQueued, regenerate, respond, steer, botPostHops, resetSessions, bridgeEvent, disconnect,
     abort, cancelMessages, cancelBot, assignBoardTask, activeRuns, setExternalNotifier, close,
   }
 }

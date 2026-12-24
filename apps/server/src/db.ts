@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
+import type { createSecretBox } from './security.js'
 import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
 import type SQLite from 'better-sqlite3'
@@ -17,6 +19,10 @@ export const users = sqliteTable('users', {
   status_text: text().notNull().default(''),
   dnd_until: integer(),
   created_at: integer().notNull(),
+})
+export const uploadRecords = sqliteTable('upload_records', {
+  url: text().primaryKey(), owner_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  name: text().notNull(), mime: text().notNull(), size: integer().notNull(),
 })
 export const sessions = sqliteTable('sessions', {
   id: text().primaryKey(), user_id: text().notNull().references(() => users.id, { onDelete: 'cascade' }),
@@ -84,6 +90,7 @@ export const channelMembers = sqliteTable('channel_members', {
   mention_count: integer().notNull().default(0),
   notify_level: text({ enum: ['all', 'mentions', 'mute'] }).$type<NotifyLevel>().notNull().default('all'),
   joined_at: integer().notNull(),
+  explicit_member: integer({ mode: 'boolean' }).notNull().default(true),
 }, t => [primaryKey({ columns: [t.channel_id, t.user_id] }), index('channel_members_user').on(t.user_id)])
 export const messages = sqliteTable('messages', {
   id: text().primaryKey(), channel_id: text().notNull().references(() => channels.id, { onDelete: 'cascade' }),
@@ -108,6 +115,7 @@ export const messages = sqliteTable('messages', {
   index('messages_channel_thread_time').on(t.channel_id, t.thread_root_id, t.created_at, t.id),
   index('messages_thread_time').on(t.thread_root_id, t.created_at),
   index('messages_channel_cursor').on(t.channel_id, t.id),
+  index('messages_channel_latest').on(t.channel_id, t.created_at),
   index('messages_author').on(t.author_id),
   index('messages_council_group').on(t.council_group_id),
 ])
@@ -790,6 +798,45 @@ CREATE TABLE session_models (
   reasoning_effort TEXT,
   PRIMARY KEY (user_id, scope_key, bot_id)
 );
+`, `
+-- A preference/read cursor created under a permission overwrite is not an invitation.
+ALTER TABLE channel_members ADD COLUMN explicit_member INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE upload_records (
+  url TEXT PRIMARY KEY NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL
+);
+-- Legacy files have no trustworthy uploader. Keep their existing message
+-- references, rather than guessing ownership from the first sender.
+CREATE TABLE message_uploads (
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  url TEXT NOT NULL,
+  PRIMARY KEY(message_id, url)
+);
+CREATE INDEX messages_channel_latest ON messages(channel_id, created_at);
+CREATE INDEX message_uploads_url ON message_uploads(url);
+CREATE INDEX users_avatar ON users(avatar_url) WHERE avatar_url IS NOT NULL;
+CREATE INDEX stickers_url ON stickers(url);
+CREATE INDEX webhooks_avatar ON webhooks(avatar_url) WHERE avatar_url IS NOT NULL;
+INSERT OR IGNORE INTO message_uploads
+  SELECT m.id, b.value ->> '$.url' FROM messages m, json_each(m.blocks_json) b
+  WHERE b.value ->> '$.type' IN ('attachment', 'sticker');
+CREATE TRIGGER message_uploads_insert AFTER INSERT ON messages WHEN NEW.blocks_json <> '[]' BEGIN
+  INSERT OR IGNORE INTO message_uploads
+    SELECT NEW.id, b.value ->> '$.url' FROM json_each(NEW.blocks_json) b
+    WHERE b.value ->> '$.type' IN ('attachment', 'sticker');
+END;
+-- Only initial messages introduce files. Edits to tool output and deltas
+-- should not reparse the entire JSON document on every flush.
+CREATE TRIGGER message_uploads_update AFTER UPDATE OF blocks_json ON messages
+WHEN EXISTS (SELECT 1 FROM message_uploads WHERE message_id = NEW.id) BEGIN
+  DELETE FROM message_uploads WHERE message_id = NEW.id;
+  INSERT OR IGNORE INTO message_uploads
+    SELECT NEW.id, b.value ->> '$.url' FROM json_each(NEW.blocks_json) b
+    WHERE b.value ->> '$.type' IN ('attachment', 'sticker');
+END;
 `]
 
 export type Database = BetterSQLite3Database
@@ -807,6 +854,22 @@ export function setSqliteDriver(factory: SqliteDriverFactory) {
   sqliteFactory = factory
 }
 
+// Inspect the snapshot itself, not the live database: writes may continue during export.
+export function snapshotUploads(filename: string) {
+  const { sqlite } = sqliteFactory(filename)
+  try {
+    sqlite.pragma('query_only = ON')
+    return referencedUploads(sqlite)
+  } finally { sqlite.close() }
+}
+
+export function referencedUploads(sqlite: SQLite.Database) {
+  const rows = sqlite.prepare(`SELECT url FROM message_uploads UNION SELECT url FROM upload_records
+    UNION SELECT url FROM stickers UNION SELECT avatar_url FROM users WHERE avatar_url LIKE '/uploads/%'
+    UNION SELECT avatar_url FROM webhooks WHERE avatar_url LIKE '/uploads/%'`).all() as { url: string }[]
+  return rows.map(row => row.url.slice(1))
+}
+
 export function maintainDatabase(sqlite: SQLite.Database, truncate = false) {
   try {
     sqlite.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now())
@@ -816,7 +879,39 @@ export function maintainDatabase(sqlite: SQLite.Database, truncate = false) {
   } catch { /* Database may already be closed or read-only. */ }
 }
 
-export function openDatabase(filename: string): OpenDatabase {
+// Only interrupted messages with in-flight state need a block rewrite. Never
+// re-enqueue a started task: its side effects may have completed on the device.
+function recoverInterruptedRuns(sqlite: SQLite.Database) {
+  const rows = sqlite.prepare(`UPDATE messages SET status='error',
+    error_message='服务重启中断了任务，执行结果未确认。请检查项目状态后再重试。', updated_at=?
+    WHERE status='streaming' AND id NOT IN (SELECT message_id FROM queued_runs)
+    RETURNING id`).all(Date.now()) as { id: string }[]
+  if (!rows.length) return
+  const read = sqlite.prepare('SELECT blocks_json FROM messages WHERE id=?')
+  const save = sqlite.prepare('UPDATE messages SET blocks_json=? WHERE id=?')
+  for (const { id } of rows) {
+    const { blocks_json: raw } = read.get(id) as { blocks_json: string }
+    if (raw === '[]') continue
+    const blocks = JSON.parse(raw) as MessageBlock[]
+    for (const block of blocks) {
+      if (block.type === 'tool_call' && block.status === 'running') block.status = 'error'
+      if (block.type === 'steering') {
+        for (const entry of block.entries) if (entry.status === 'pending') entry.status = 'unknown'
+      }
+    }
+    save.run(JSON.stringify(blocks.filter(block => block.type !== 'steering' || block.entries.length)), id)
+  }
+}
+
+function checkCredentials(sqlite: SQLite.Database, secret: ReturnType<typeof createSecretBox>) {
+  const values = sqlite.prepare(`SELECT api_key_enc AS value FROM providers WHERE api_key_enc <> ''
+    UNION ALL SELECT config_enc AS value FROM im_bridges WHERE config_enc <> ''`).all() as { value: string }[]
+  try {
+    for (const row of values) secret.decrypt(row.value)
+  } catch { throw new Error('Cannot read saved credentials. Check APP_SECRET or the original .secret file.') }
+}
+
+export function openDatabase(filename: string, secret?: ReturnType<typeof createSecretBox>, expectedVersion?: number): OpenDatabase {
   if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true, mode: 0o700 })
   const { sqlite, wrap } = sqliteFactory(filename)
   try {
@@ -832,6 +927,7 @@ export function openDatabase(filename: string): OpenDatabase {
     sqlite.pragma('temp_store = MEMORY')
     sqlite.pragma('journal_size_limit = 8388608')
     const currentVersion = sqlite.pragma('user_version', { simple: true }) as number
+    if (expectedVersion !== undefined && currentVersion !== expectedVersion) throw new Error('备份清单与数据库版本不一致。')
     if (currentVersion > migrations.length) throw new Error('Database schema is newer than this server')
     const needsMigration = currentVersion < migrations.length
     if (needsMigration) sqlite.pragma('foreign_keys = OFF')
@@ -841,12 +937,16 @@ export function openDatabase(filename: string): OpenDatabase {
         if (version > migrations.length) throw new Error('Database schema is newer than this server')
         migrations.slice(version).forEach(migration => sqlite.exec(migration))
         sqlite.pragma(`user_version = ${migrations.length}`)
-        sqlite.prepare("UPDATE messages SET status='error', error_message='Server restarted during the run', updated_at=? WHERE status='streaming' AND id NOT IN (SELECT message_id FROM queued_runs)").run(Date.now())
+        if (secret) checkCredentials(sqlite, secret)
+        if (needsMigration && (sqlite.pragma('foreign_key_check') as unknown[]).length) {
+          throw new Error('Database foreign key check failed during migration')
+        }
+        recoverInterruptedRuns(sqlite)
         sqlite.prepare('UPDATE bots SET runtime_meta_json=NULL WHERE runtime_meta_json IS NOT NULL').run()
         const orphan = sqlite.prepare("SELECT id, created_by, created_at FROM channels WHERE type <> 'dm' AND workspace_id IS NULL LIMIT 1").get() as { id: string; created_by: string; created_at: number } | undefined
         if (orphan) {
-          const existing = sqlite.prepare('SELECT id FROM workspaces ORDER BY created_at LIMIT 1').get() as { id: string } | undefined
-          const wsId = existing?.id ?? 'default-workspace'
+          const existing = sqlite.prepare('SELECT id FROM workspaces WHERE work_dir IS NULL AND host_bot_id IS NULL ORDER BY created_at LIMIT 1').get() as { id: string } | undefined
+          const wsId = existing?.id ?? randomUUID()
           if (!existing) {
             sqlite.prepare("INSERT INTO workspaces (id, name, icon, color, work_dir, description, created_by, created_at) VALUES (?, '客厅', 'CH', '#1e3a34', NULL, '', ?, ?)").run(wsId, orphan.created_by, orphan.created_at)
           }
@@ -855,10 +955,6 @@ export function openDatabase(filename: string): OpenDatabase {
       }).immediate()
     } finally {
       if (needsMigration) sqlite.pragma('foreign_keys = ON')
-    }
-    if (needsMigration) {
-      const violations = sqlite.pragma('foreign_key_check') as unknown[]
-      if (violations.length) throw new Error('Database foreign key check failed after migration')
     }
     return { sqlite, db: wrap(sqlite) }
   } catch (error) {

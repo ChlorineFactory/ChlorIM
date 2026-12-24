@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { and, eq, inArray, or, sql } from 'drizzle-orm'
 import {
   addMembersSchema, channelCreateSchema, channelPatchSchema, channelPreferenceSchema, dmCreateSchema,
-  forwardMessageSchema, groupDmCreateSchema, messagePatchSchema,
-  pageMessagesSchema, pinCreateSchema, reactionToggleSchema, readAckSchema, respondPromptSchema, sendMessageSchema,
+  forwardMessageSchema, groupDmCreateSchema, messageMentions, messagePatchSchema,
+  pageMessagesSchema, pinCreateSchema, reactionToggleSchema, readAckSchema, respondPromptSchema, sendMessageSchema, steerSubmissionSchema,
   workspaceCreateSchema, workspacePatchSchema,
 } from '@chiorim/shared'
 import type { ForwardBlock, ReadReceipt, User } from '@chiorim/shared'
@@ -30,12 +30,26 @@ export function registerChat(app: App, services: Services) {
     return row
   }
 
+  function requireBinding(user: User, hostBotId?: string | null) {
+    if (user.is_admin) return
+    const host = hostBotId ? db.select().from(bots).where(eq(bots.user_id, hostBotId)).get() : null
+    if (host?.mode !== 'bridge' || host.owner_id !== user.id) {
+      fail(403, 'DEVICE_OWNER_REQUIRED', '绑定执行目录需要管理员或对应远程设备所有者权限。')
+    }
+  }
+
+  function checkChannelBinding(user: User, workspaceId?: string | null, workDir?: string | null) {
+    if (user.is_admin) return
+    const project = workspaceId ? chat.workspaceRow(workspaceId) : null
+    if (workDir || project?.work_dir || project?.host_bot_id) requireBinding(user, project?.host_bot_id)
+  }
+
   function resolveHostMeta(hostBotId?: string | null, hostName?: string | null) {
     if (!hostBotId) return { host_bot_id: null, host_name: hostName ?? null }
     const bot = db.select({ bot: bots, user: users }).from(bots)
       .innerJoin(users, eq(bots.user_id, users.id))
       .where(eq(bots.user_id, hostBotId)).get()
-    if (!bot || (bot.bot.mode !== 'bridge' && bot.bot.mode !== 'local')) fail(400, 'INVALID_HOST_BOT', 'Selected device must be an Agent bot')
+    if (!bot || bot.user.disabled || (bot.bot.mode !== 'bridge' && bot.bot.mode !== 'local')) fail(400, 'INVALID_HOST_BOT', 'Selected device must be an Agent bot')
     const live = realtime.runtime(hostBotId)
     return {
       host_bot_id: hostBotId,
@@ -47,6 +61,7 @@ export function registerChat(app: App, services: Services) {
   app.post('/api/workspaces', async c => {
     const { create_default_channel, host_bot_id, host_name, ...rest } = await body(c, workspaceCreateSchema)
     const userId = c.get('user').id
+    if (rest.work_dir || host_bot_id) requireBinding(c.get('user'), host_bot_id)
     const host = resolveHostMeta(host_bot_id, host_name)
     const { workspace, defaultChannel } = db.transaction(() => {
       const workspace = chat.createWorkspace(userId, { ...rest, ...host })
@@ -64,6 +79,16 @@ export function registerChat(app: App, services: Services) {
     const user = c.get('user')
     const current = chat.workspaceRow(c.req.param('id'))
     if (!user.is_admin && current.created_by !== user.id) fail(403, 'FORBIDDEN', 'Workspace owner or administrator required')
+    if ((patch.host_bot_id !== undefined && patch.host_bot_id !== current.host_bot_id)
+      || (patch.work_dir !== undefined && patch.work_dir !== current.work_dir)) {
+      const host = patch.host_bot_id === undefined ? current.host_bot_id : patch.host_bot_id
+      const directory = patch.work_dir === undefined ? current.work_dir : patch.work_dir
+      if (!host && !directory && current.host_bot_id && db.select({ id: channels.id }).from(channels)
+        .where(and(eq(channels.workspace_id, current.id), sql`${channels.work_dir} IS NOT NULL`)).get()) {
+        fail(409, 'DEVICE_IN_USE', '请先清除频道的独立执行目录，再解除设备绑定。')
+      }
+      if (host || directory) requireBinding(user, host)
+    }
     const nextPatch = { ...patch }
     if (patch.host_bot_id !== undefined) {
       Object.assign(nextPatch, resolveHostMeta(patch.host_bot_id, patch.host_name))
@@ -99,6 +124,7 @@ export function registerChat(app: App, services: Services) {
   app.post('/api/channels', async c => {
     const { member_ids, ...input } = await body(c, channelCreateSchema)
     const id = c.get('user').id
+    checkChannelBinding(c.get('user'), input.workspace_id || chat.defaultWorkspaceId(), input.work_dir)
     const row = chat.createChannel(id, input, member_ids)
     chat.notifyChannel(row.id)
     return c.json(chat.channelDto(row, id), 201)
@@ -121,6 +147,11 @@ export function registerChat(app: App, services: Services) {
     const { pinned_message_id, archived, ...patch } = await body(c, channelPatchSchema)
     const user = c.get('user')
     const room = chat.manageChannel(c.req.param('id'), user)
+    if ((patch.workspace_id !== undefined && patch.workspace_id !== room.workspace_id)
+      || (patch.work_dir !== undefined && patch.work_dir !== room.work_dir)) {
+      checkChannelBinding(user, patch.workspace_id === undefined ? room.workspace_id : patch.workspace_id,
+        patch.work_dir === undefined ? room.work_dir : patch.work_dir)
+    }
     const nextPatch: Record<string, unknown> = { ...patch }
     if (archived !== undefined) nextPatch.archived_at = archived ? Date.now() : null
     const updated = db.transaction(() => {
@@ -155,7 +186,7 @@ export function registerChat(app: App, services: Services) {
     const patch = await body(c, channelPreferenceSchema)
     const userId = c.get('user').id
     const room = chat.access(c.req.param('id'), userId)
-    if (!chat.membership(room.id, userId)) chat.addMembers(room.id, [userId])
+    chat.ensureCursor(room.id, userId)
     const dbPatch: Record<string, unknown> = {}
     if (patch.starred !== undefined) dbPatch.starred = patch.starred
     if (patch.notify_level !== undefined) {
@@ -261,9 +292,9 @@ export function registerChat(app: App, services: Services) {
     if (result.row.assignee_bot_id) engine.assignBoardTask(result.row, result.row.assignee_bot_id, user)
     else engine.trigger(result.row)
     imBridge.onMessage(result.message)
-    const mentionedNames = new Set([...result.row.content.matchAll(/(?:^|\s)@([a-zA-Z0-9_-]{2,32})/g)].map(m => m[1].toLowerCase()))
+    const mentionedNames = messageMentions(result.row.content)
     if (mentionedNames.size) {
-      const memberIds = chat.memberIds(result.row.channel_id).filter(uid => uid !== user.id)
+      const memberIds = chat.visibleMembers(result.row.channel_id).filter(uid => uid !== user.id)
       const targets = realtime.members(memberIds)
         .filter(m => m.kind === 'human' && mentionedNames.has(m.username.toLowerCase()))
         .map(m => m.id)
@@ -367,6 +398,11 @@ export function registerChat(app: App, services: Services) {
 
   app.post('/api/messages/:id/regenerate', c => c.json(engine.regenerate(c.get('user'), c.req.param('id'))))
 
+  app.post('/api/messages/:id/steer', async c => {
+    const input = await body(c, steerSubmissionSchema)
+    return c.json(await engine.steer(c.get('user'), c.req.param('id'), input))
+  })
+
   app.post('/api/messages/:id/respond', async c => {
     const input = await body(c, respondPromptSchema)
     return c.json(engine.respond(c.get('user'), c.req.param('id'), input))
@@ -377,7 +413,7 @@ export function registerChat(app: App, services: Services) {
     const user = c.get('user')
     const target = chat.access(input.target_channel_id, user.id)
     permissions.requirePerm(user.id, target, 'send_messages', '你没有权限在目标频道发送消息')
-    if (!chat.membership(target.id, user.id)) chat.addMembers(target.id, [user.id])
+    chat.ensureCursor(target.id, user.id)
 
     const sourceRows = input.message_ids.map(id => {
       const row = chat.messageRow(id)

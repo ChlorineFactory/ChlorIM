@@ -6,6 +6,7 @@ import { adminResetPasswordSchema, adminUserPatchSchema, changePasswordSchema, i
 import { publicUser } from './chat.js'
 import { channelMembers, channels, invites, sessions, users } from './db.js'
 import { body, fail } from './errors.js'
+import { requireUploadedImage } from './upload-access.js'
 import { checkPassword, hashPassword, randomHex, sha256 } from './security.js'
 import { SESSION_SECONDS } from './identity.js'
 import { clientIp } from './rate-limit.js'
@@ -199,6 +200,7 @@ export function registerAuth(app: App, { db, chat, realtime, engine, secureCooki
   app.patch('/api/users/me', async c => {
     const patch = await body(c, profilePatchSchema)
     if (!Object.keys(patch).length) return c.json(c.get('user'))
+    if (patch.avatar_url !== c.get('user').avatar_url) requireUploadedImage(db, c.get('user').id, patch.avatar_url)
     const user = db.update(users).set(patch).where(eq(users.id, c.get('user').id)).returning().get()
     realtime.memberUpdated(user.id)
     return c.json(publicUser(user))

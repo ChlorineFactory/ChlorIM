@@ -1,4 +1,4 @@
-# ChiorIM v3 后端接口
+# ChiorIM v1.2.0 后端接口
 
 ## 启动
 
@@ -9,7 +9,7 @@ pnpm install
 pnpm dev:server
 ```
 
-首次注册自动创建管理员、默认工作区 `客厅`、`general` 和 `留言板`。随后由管理员发放邀请码。SQLite 在启动时自动迁移到 `user_version = 3`，启用 WAL 和外键约束；旧库迁移时自动创建默认工作区并归属孤立频道。默认数据位于根目录的 `data/`。仅构建后端、共享包、Bridge 和 MCP 时可执行 `pnpm exec tsc -b`，再执行 `pnpm --filter @chiorim/server start`。
+首次注册自动创建管理员、默认工作区 `客厅`、`general` 和 `留言板`。随后由管理员发放邀请码。SQLite 在启动时自动迁移到 `user_version = 13`，启用 WAL 和外键约束；旧库迁移时自动创建默认工作区并归属孤立频道。默认数据位于根目录的 `data/`。仅构建后端、共享包、Bridge 和 MCP 时可执行 `pnpm exec tsc -b`，再执行 `pnpm --filter @chiorim/server start`。
 
 | 环境变量 | 用途及默认值 |
 | --- | --- |
@@ -18,14 +18,17 @@ pnpm dev:server
 | `DATA_DIR` | SQLite、上传文件和本地密钥的目录，默认 `data/` |
 | `DATABASE_PATH` | SQLite 路径，默认 `<DATA_DIR>/chiorim.db` |
 | `APP_SECRET` | Provider 密钥加密材料。省略时生成 `<DATA_DIR>/.secret`。备份数据库时保留同一密钥 |
-| `CORS_ORIGINS` | 逗号分隔的前端 Origin，默认 `http://localhost:5173` |
-| `COOKIE_SECURE` | 使用 HTTPS 部署时设为 `true` |
+| `CORS_ORIGINS` | 逗号分隔的前端 Origin（不含路径）。生产模式默认不额外授权；开发模式允许 `http://localhost:5173` |
+| `COOKIE_SECURE` | HTTPS 部署时设为 `true`，只接受 HTTPS 浏览器来源及 `wss://` 公网地址 |
+| `TRUST_PROXY` | 默认 `false`。只有后端不能被直连且反代覆盖 `X-Forwarded-Host`、`X-Forwarded-Proto` 时才能开启，HTTP、WebSocket 与 Bridge 地址推导共用规则 |
 | `UPLOAD_MAX_BYTES` | 单文件上限，默认 `10485760` |
-| `PUBLIC_UPLOADS` | 默认 `false`，上传文件需要 Cookie 或人类 Bearer。设为 `true` 启用公开下载和缓存 |
+| `PUBLIC_UPLOADS` | 默认 `false`，下载需要人类会话及当前访问权。设为 `true` 公开所有文件并启用长期缓存 |
+| `LOCAL_AGENT_ENABLED` | 默认关闭。仅 `true` 开启本机 Agent、工作台与终端；仍需相应权限 |
+| `LOCAL_ALLOWED_ROOTS`、`LOCAL_DEFAULT_CWD` | 逗号分隔的本机允许目录、默认工作目录。目录限制不是系统沙箱 |
 | `WEB_DIST_DIR` | 静态 SPA 目录，默认探测 `apps/web/dist/index.html` |
 | `BRIDGE_PUBLIC_URL` | 复制连接命令使用的对外 `wss://` 或 `ws://` 地址，默认从请求地址推导 |
 
-反向代理应将 `/api/*`、`/uploads/*`、`/ws/client` 和 `/ws/bridge` 指向同一服务，转发 WebSocket Upgrade。TLS 在代理终止时，将浏览器的 HTTPS Origin 加入 `CORS_ORIGINS`，并设置 `BRIDGE_PUBLIC_URL`。
+反向代理应将 `/api/*`、`/uploads/*`、`/ws/*` 指向同一服务，转发 WebSocket Upgrade。TLS 在代理终止时，将浏览器的 HTTPS Origin 加入 `CORS_ORIGINS`，并设置 `BRIDGE_PUBLIC_URL`。
 
 ## REST
 
@@ -33,7 +36,7 @@ pnpm dev:server
 
 | 方法和路径 | 请求与返回 |
 | --- | --- |
-| GET `/health` | 公开。返回 `{ ok: true, uptime_s }`，用于 Docker `HEALTHCHECK` 与反代探活 |
+| GET `/health` | 公开。不缓存，返回 `{ ok: true, version, uptime_s }`，用于 Docker `HEALTHCHECK` 与反代探活 |
 | GET `/auth/session` | 公开。始终返回 200 和 `{ initialized, user: User \| null }`，用于首页鉴权探测 |
 | GET `/auth/bootstrap` | 公开。返回 `{ initialized }` |
 | POST `/auth/register` | 公开。接收 `username, display_name, password, invite_code?`。首次注册之后必填有效邀请码。密码 8–256 字符 |
@@ -51,13 +54,16 @@ pnpm dev:server
 | GET，POST `/invites` | 管理员。列表或创建，创建接收 `max_uses?, expires_at?` |
 | DELETE `/invites/:code` | 管理员。撤销邀请码 |
 | POST `/uploads` | `multipart/form-data` 的 `file` 字段。返回 `{ url, name, mime, size }`。接受常见位图、文本和源代码。受支持的源码扩展名在 MIME 为空或为 `application/octet-stream` 时按纯文本接收 |
-| GET `/uploads/:filename` | 此行无 `/api` 前缀。随机 URL，默认鉴权且不缓存。公开模式启用长期缓存。文本作为下载 |
+| GET、HEAD `/uploads/:filename` | 无 `/api` 前缀。默认不缓存，上传者、共享图片的受众或有引用频道访问权的成员可读；无权和不存在均为 404。单一字节范围返回 206，范围无效返回 416 |
+| POST `/admin/system/backup` | 仅管理员。返回 `.tar.gz`，包含数据库、附件和校验清单，不包含解密密钥；并发导出返回 `409 BACKUP_BUSY`。见[恢复手册](BACKUP_RESTORE.md) |
+| GET `/local-agents/status`、`/host/fs` | 仅管理员。目录列表还须开启服务器本机执行 |
 | GET `/workspaces` | 返回当前成员可见的 `Workspace[]`（文件夹分组列表，含 `work_dir, host_bot_id, host_name`） |
-| POST `/workspaces` | 接收 `name, work_dir?, host_bot_id?, host_name?, description?, icon?, color?, create_default_channel?`。默认自动创建 `#general` |
+| POST `/workspaces` | 接收 `name, work_dir?, host_bot_id?, host_name?, description?, icon?, color?, create_default_channel?`。默认自动创建 `#general`。本机目录限管理员，远程设备限管理员或对应 Agent 所有者；变更绑定和新建项目频道同样检查 |
 | PATCH `/workspaces/:id` | 管理员或创建者。更新文件夹分组及关联设备，广播 `workspace.updated` 并刷新下属频道目录 |
 | DELETE `/workspaces/:id` | 管理员或创建者。删除文件夹分组及下属非 DM 频道，广播 `channel.removed` 与 `workspace.removed` |
-| GET `/bridges` | 返回已启用的本地 Bridge 设备列表（含 `online, hostname, driver, cwd, allowed_roots`） |
-| GET `/bridges/:botId/fs` | 可选 `?path=`。通过 `/ws/bridge` 只读 RPC 列出设备 `allowed_roots` 范围内的子文件夹；设备离线返回 `503 DEVICE_OFFLINE` |
+| GET `/bridges` | 返回已启用的本机直连与远程 Bridge 设备（含 `online, hostname, driver, cwd, allowed_roots`） |
+| GET `/admin/ops/overview` | 仅管理员。设备列表在 `/bridges` 字段基础上提供 `version`、`metrics`，后者含 `cpu_load`（一分钟平均负载）、`mem_used_pct`、可选 `disk_free_mb`、`active_tasks`、`uptime_s`、`reported_at`。离线或未上报时为 `null`。按 `bot_id` 关联 `active_runs` 和 `queued_runs`，不要按主机名合并。 |
+| GET `/bridges/:botId/fs` | 仅管理员或对应远程 Agent 所有者。可选 `?path=`。通过 `/ws/bridge` 只读 RPC 列出设备 `allowed_roots` 范围内的子文件夹；设备离线返回 `503 DEVICE_OFFLINE` |
 | GET `/channels` | 当前成员可见的 `Channel[]`，含 `workspace_id, work_dir, effective_work_dir, dm_peer, member_count, unread_count, last_message_at` |
 | POST `/channels` | 接收 `type: public \| private \| board, name, workspace_id?, work_dir?, topic?, system_context?, member_ids?`。返回 `Channel` |
 | POST `/channels/dm` | 接收 `target_user_id`。返回唯一的双人 `Channel`，`dm_peer` 是对端 |
@@ -82,18 +88,18 @@ pnpm dev:server
 | GET，POST `/bookmarks` | 查看个人收藏或 upsert `{ message_id, note? }` |
 | DELETE `/bookmarks/:messageId` | 取消个人收藏 |
 | DELETE `/messages/:id` | 作者或管理员。删除消息。删除根消息时一并删除其 Thread |
-| POST `/messages/:id/abort` | 触发者、Bot 所有者或管理员。取消流式消息 |
-| POST `/messages/:id/regenerate` | 频道成员或管理员重跑 Bot 回复，返回原 ID 的流式消息 |
+| POST `/messages/:id/abort` | 触发者、Bot 所有者或管理员。中止执行或取消排队 |
+| POST `/messages/:id/regenerate` | 需频道访问、发送及触发权限。重新执行并覆盖原回复，返回同一消息 ID，可能为 queued 或 streaming |
 | POST `/channels/:id/command` | `{ command, thread_root_id? }`。支持 `/reset [@bot]`、`/model @bot <id>`、`/ask @bot1 @bot2 <问题>` 和 `/status` |
 | GET `/channels/:id/session-models` | 可选 `thread_root_id` 和 `bot_id`。需要频道的 `trigger_bots` 权限。指定 `bot_id` 时读取所选运行端的模型目录及各模型公布的思考等级 |
 | PUT `/channels/:id/session-models/:botId` | 接收 `{ model, reasoning_effort, thread_root_id? }`，用 `null` 恢复相应默认值。频道和 Thread 分开保存，应用于当前账号在对应会话触发的回复 |
 | GET `/providers` | `Provider[]`。凭证字段为 `api_key_masked, has_api_key` |
 | POST `/providers` | 管理员。接收 `name, type, base_url, api_key?, models?, hermes_session_header?`。返回 `Provider` |
-| PATCH，DELETE `/providers/:id` | 管理员。更新或删除。省略 `api_key` 保留密钥，空字符串清除密钥 |
+| PATCH，DELETE `/providers/:id` | 管理员。更新或删除。省略 `api_key` 保留密钥，空字符串清除密钥。已配置密钥时更换服务地址或接口类型必须重新填写或显式清空，否则返回 `400 PROVIDER_KEY_REQUIRED` |
 | POST `/providers/:id/test` | 管理员。探测上游 `GET /models`，返回 `{ ok: true, models }` 或 502 |
 | POST `/providers/discover` | 管理员。用表单的 `{ type, base_url, api_key?, provider_id? }` 探测模型列表，不保存配置。省略密钥且地址和接口类型一致时可复用已有 Provider 的密钥 |
 | GET `/bots` | `Bot[]`，包含 `user, online, runtime_meta` |
-| POST `/bots` | 接收 `username, display_name, mode, bio?, avatar_url?, trigger_policy?, channel_ids?`。Provider 模式还需 `provider_id, model`，可设 `system_prompt, temperature, context_limit`。Bridge 模式可设 `driver_hint`，仅本次返回 `bot_token, connect_command` |
+| POST `/bots` | 接收 `username, display_name, mode, bio?, avatar_url?, trigger_policy?, channel_ids?`。Provider 模式还需 `provider_id, model`，可设 `system_prompt, temperature, context_limit`。本机和 Bridge 驱动支持 codex、claude-code、antigravity、pi。Bridge 模式可设 `driver_hint`，仅本次返回 `bot_token, connect_command` |
 | PATCH `/bots/:id` | 所有者或管理员。更新资料、模型、驱动和 `disabled` 等设置。停用时取消运行并关闭 Bridge |
 | DELETE `/bots/:id` | 所有者或管理员。关闭 Bridge，删除 Bot 的 DM、配置和会话。保留群聊、原作者与人类 Thread。仅 `?purge=true` 会硬删除历史 |
 | DELETE `/bots/:id/sessions` | 可选 `channel_id, thread_root_id`。取消相应运行并清除会话，返回 `{ ok: true, cleared }`。频道成员限共享 scope，管理员可全清 |
@@ -112,6 +118,32 @@ Bot Bearer Token 可调用 `GET /channels`、`GET /channels/:id/messages`、`POS
 
 注册默认每来源 IP 10 分钟 5 次，登录默认每来源 IP 与用户名组合 5 分钟 10 次。限流返回 `429 RATE_LIMITED` 与秒数 `Retry-After`。来源 IP 使用直接连接地址。
 
+### 频道代码与 Git 工作台
+
+以下路径相对 `/api`，均要求频道访问权及 `use_workbench`。工作目录来自频道的有效执行目录，客户端不能指定任意设备。
+
+| 请求 | 行为 |
+| --- | --- |
+| `GET /channels/:id/code/tree?path=...` | 频道相对路径，省略表示根目录；单目录最多 300 项。 |
+| `GET /channels/:id/code/file?path=...` | 按频道相对路径预览，最多 512 KiB；检查 `binary` 和 `truncated`。 |
+| `GET /channels/:id/git/status` | `files[].path` 相对仓库根目录；可选 `channel_prefix` 是频道目录在仓库中的前缀，如 `web/` 或空字符串。 |
+| `GET /channels/:id/git/diff?path=...&staged=1` | 传入仓库相对路径。默认显示工作区，`staged=1` 显示暂存区。响应包含 `diff`、`staged`、`path`、`truncated`。 |
+
+Bridge 通过 `fs.tree`、`fs.read`、`git.exec` 提供只读操作。`git.exec.result` 在 status 时可返回 `channel_prefix`。只有此前缀存在且路径匹配时，才去掉前缀跳转到源码；旧 Bridge 缺少该字段仍可浏览 Diff。未跟踪文件无 Git 差异时，客户端可读取对应文件的预览。
+
+`POST /channels/:id/git/{stage,discard,commit,checkout}` 仅供有 `git_write` 权限的本机项目。暂存传入 `paths` 或显式 `all: true`，后者仅处理频道目录。若暂存区包含频道目录外的文件，子目录提交返回 `409 OUTSIDE_STAGED_CHANGES`。切换分支是仓库级操作。
+
+消息可附带 `code_quotes`（最多 5 段，每段 `snippet` 最多 16000 字符）。本机、Bridge 和 Provider 使用消息中的路径、行号和代码快照，不重新读取文件。当前 `run.start.prompt` 与对应的 `context` 项包含相同快照；后续历史上下文不再自动展开旧引用。Markdown 围栏代码块中的 @ 名称不触发 Agent、收件箱提及或提及推送。
+
+### Pi 运行中追加指令
+
+- `POST /messages/:id/steer`：目标为正在运行的 Pi 回复消息，正文为 `{ "run_id": "本次运行 ID", "id": "客户端唯一请求 ID", "text": "指令" }`。`run_id` 取自 `steering` 消息块，防止旧页面的指令发到重新生成的任务。ID 使用 UUID 或 32 位小写十六进制串。正文 1–4000 个字符，每个任务最多 16 条，上一条未确认时不能并发追加不同指令。
+- 仅允许任务的原始人类发起人，且需具备频道访问、send_messages 和 trigger_bots 权限，仍执行命令策略。服务端按运行中的任务和请求 ID 去重，相同 ID 不可更换正文。
+- 响应为字符串 queued / rejected / unknown。`steering` 消息块含 `run_id`、`sender_id` 与 `entries`，其中 pending 为等待确认、queued 表示 Pi 已入队而不是执行完成。消息块与原回复共享可见性。丢失确认时不自动重发。
+- Bridge 在 bridge.hello 声明 pi_steering 后，服务端在 run.start 回传能力标记。通过 run.steer.ready 通知该任务可追加，run.steer 携带 run_id、request_id 与 instruction；run.steer.result 通过 request_id 回传 status。旧 Bridge 无此能力时不发送追加请求。
+
+普通发送和定时发送的附件必须由发送者上传，名称、大小、MIME 必须与记录一致，否则返回 `400 INVALID_ATTACHMENT`。头像、Webhook 头像和共享贴纸使用新的本地上传图片时也验证归属。历史附件保留既有消息引用，不假定原始上传者。
+
 ### Incoming Webhooks
 
 | 方法和路径 | 请求与返回 |
@@ -121,7 +153,9 @@ Bot Bearer Token 可调用 `GET /channels`、`GET /channels/:id/messages`、`POS
 | DELETE `/api/webhooks/:id` | 频道创建者或管理员。撤销 Hook |
 | POST `/api/webhooks/in/:token` | 用 URL 中的 Hook token 鉴权。接收 `content, username?, trigger_bots?`，返回新 `Message`（201）。默认不触发 Bot，每个 Hook 每分钟 60 次 |
 
-Webhook token 采用 `chior_wh_<64hex>`，数据库保存其哈希。消息用 `webhook_name` 承载来源名称，`author_id` 对应 Hook 创建者。
+Webhook token 采用 `chior_wh_<64hex>`，数据库保存其哈希。消息用 `webhook_name` 承载来源名称，`author_id` 对应 Hook 创建者。发送前复核创建者的频道查看、发送权限及归档状态。
+
+外部 IM 的 `POST /api/im-bridges/:id/inbound` 需配置 `verify_token` 并提供匹配的 `X-Bridge-Token`、`X-Telegram-Bot-Api-Secret-Token`、`token` 或 `header.token`，包括飞书 URL 校验。未配置时 `callback_path` 为空且拒绝 HTTP 入站，不影响出站转发或 Telegram 轮询。
 
 ## WebSocket
 
@@ -162,21 +196,28 @@ SvelteKit 开发服务默认将 `/api`、`/uploads` 和客户端 WebSocket 反�
 
 ### Bridge `/ws/bridge`
 
-Upgrade 使用 `Authorization: Bearer <bot_token>`。同一 Bot 的新连接替换旧连接。收到 welcome 后发送 hello，再接收任务。
+Upgrade 使用 `Authorization: Bearer <bot_token>`。服务端发送 `bridge.welcome` 后，Bridge 需在 10 秒内发送一次 `bridge.hello`。服务端重新验证凭据，成功后才替换同一 Bot 的旧连接。被替换的连接收到关闭码 `4001` 和原因 `Replaced by a new Bridge connection`，应暂停自动重连。
 
 | 方向 | 事件及字段 |
 | --- | --- |
-| Bridge → Server | `bridge.hello` — `hostname, driver, cwd?, version?` |
-| Bridge → Server | `run.delta` — `run_id, part, delta?, tool?` |
+| Bridge → Server | `bridge.hello` — `hostname, driver, cwd?, version?, session_model_options?, pi_steering?, interactive_input?` |
+| Bridge → Server | `run.delta` — `run_id, part, delta?, tool?, prompt?` |
 | Bridge → Server | `run.done` — `run_id, external_session_id?` |
 | Bridge → Server | `run.error` — `run_id, error` |
 | Bridge → Server | `pong` |
 | Server → Bridge | `bridge.welcome` — `bot_id, username, display_name` |
 | Server → Bridge | `run.start` — `run_id, message_id, channel_id, thread_root_id?, scope_key, prompt, context, channel_context?, work_dir?, sender, external_session_id?` |
+| Bridge → Server | `run.steer.ready` — `run_id`；`run.steer.result` — `request_id, status` |
+| Server → Bridge | `run.steer` — `run_id, request_id, instruction: { id, text }` |
+| Server → Bridge | `run.input` — `run_id, prompt_id?, content, sender` |
 | Server → Bridge | `run.abort` — `run_id` |
 | Server → Bridge | `ping` |
 
 `scope_key` 形如 `channel:<id>` 或 `thread:<root_id>`。同 Bot、同 scope 的任务依次派发，成功后保存上游会话 ID。Bot DM 自动触发。其他频道中，Bot 在被提及或策略为 `always` 时触发，`dm_only` 仅在 DM 触发。发送者不会触发自己，Bot 回复最多传播两跳。
+
+- 离线或同一 scope 忙碌时，未派发的远程任务保存在 `queued_runs`，消息状态为 `queued`。派发前复核发起人、频道及权限，失效则取消。已派发的任务断线后标记为失败，不会自动重发。清除会话同时取消对应的等待任务。
+- `interactive_input` 表示能否接收普通交互回复。Hermes 原生适配器声明支持，Node Bridge 不支持。兼容旧 Hermes 原生适配器和已有待回答问题的旧连接。问题卡片中的 `responder_id` 由服务端指定，只有任务的人类发起人可以回答，仍需发送和触发权限。已处理或失效的 `prompt_id` 返回 409。Pi 仅使用独立的追加协议。
+- Node Bridge 握手后等待欢迎帧超过 15 秒或连续 60 秒未收到活动时断开重连。重连使用带随机抖动的指数退避，上限 30 秒，连接稳定 30 秒后重置。设备心跳不代替任务输出；任务 5 分钟空闲或总计 30 分钟后停止。
 
 ## Bridge CLI
 

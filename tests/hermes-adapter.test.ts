@@ -158,6 +158,7 @@ asyncio.run(main())
 test('folds Hermes tool lines into tool_call blocks and unblocks clarify & exec-approval prompts via button click or chat reply', async () => {
   const h = await harness()
   const owner = await h.person('interactive_user')
+  const observer = await h.person('observer', await h.invite(owner.token))
   const general = await h.general(owner.token)
   const root = mkdtempSync(join(tmpdir(), 'chiorim-hermes-interactive-'))
   cleanup(() => rmSync(root, { recursive: true, force: true }))
@@ -249,6 +250,11 @@ asyncio.run(main())
   const choicePrompt = withChoice.blocks.find(b => b.type === 'prompt' && b.kind === 'choice')!
   expect(choicePrompt.type === 'prompt' && choicePrompt.options.map(o => o.value)).toEqual(['1', '2', 'skip'])
 
+  expect(choicePrompt).toMatchObject({ responder_id: owner.user.id })
+  const answer = '/api/messages/' + withChoice.id + '/respond'
+  const stale = { prompt_id: choicePrompt.type === 'prompt' ? choicePrompt.id : undefined, value: '2' }
+  await h.api('POST', answer, observer.token, stale, 403)
+  expect(h.sqlite.prepare("SELECT user_id FROM inbox_items WHERE kind='approval'").all()).toEqual([{ user_id: owner.user.id }])
   // Answer choice card by clicking option button via POST /api/messages/:id/respond.
   await h.api<Message>('POST', `/api/messages/${withChoice.id}/respond`, owner.token, {
     prompt_id: choicePrompt.type === 'prompt' ? choicePrompt.id : undefined,
@@ -263,6 +269,7 @@ asyncio.run(main())
     return msg?.blocks.some(b => b.type === 'prompt' && b.kind === 'approval') ? msg : undefined
   })
 
+  await h.api('POST', answer, owner.token, stale, 409)
   // Answer approval card by typing directly in chat (no @mention needed, zero deadlock, no second bot bubble!).
   await h.api<Message>('POST', `/api/channels/${general.id}/messages`, owner.token, { content: 'once' }, 201)
 

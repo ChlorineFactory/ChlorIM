@@ -99,7 +99,7 @@ export function createPermissionService(db: Database) {
 
     const isMember = Boolean(
       db.select({ user_id: channelMembers.user_id }).from(channelMembers)
-        .where(and(eq(channelMembers.channel_id, room.id), eq(channelMembers.user_id, userId))).get(),
+        .where(and(eq(channelMembers.channel_id, room.id), eq(channelMembers.user_id, userId), eq(channelMembers.explicit_member, true))).get(),
     )
 
     // DMs are strictly between their members
@@ -356,11 +356,8 @@ export function registerPermissions(app: App, { db, chat, realtime, permissions,
 
   // Channel Permission Overwrites (Discord 3-state allow / inherit / deny)
   function requireChannelManage(channelId: string, user: User) {
-    const room = chat.channelRow(channelId)
+    const room = chat.manageChannel(channelId, user)
     if (room.type === 'dm') fail(400, 'INVALID_DM', 'DM channels do not support permission overwrites')
-    if (!user.is_admin && room.created_by !== user.id && !permissions.has(user.id, room, 'manage_channel')) {
-      fail(403, 'FORBIDDEN', 'Channel management permission required')
-    }
     return room
   }
 
@@ -370,6 +367,7 @@ export function registerPermissions(app: App, { db, chat, realtime, permissions,
   })
 
   app.put('/api/channels/:id/permissions/:targetType/:targetId', async c => {
+    const input = await body(c, channelPermissionOverwritePutSchema)
     const room = requireChannelManage(c.req.param('id'), c.get('user'))
     const targetType = c.req.param('targetType')
     const targetId = c.req.param('targetId')
@@ -380,7 +378,6 @@ export function registerPermissions(app: App, { db, chat, realtime, permissions,
     if (targetType === 'user' && !db.select({ id: users.id }).from(users).where(eq(users.id, targetId)).get()) {
       fail(404, 'USER_NOT_FOUND', 'User not found')
     }
-    const input = await body(c, channelPermissionOverwritePutSchema)
     const denySet = new Set(input.deny)
     const allow = [...new Set(input.allow)].filter(p => !denySet.has(p))
     const deny = [...denySet]

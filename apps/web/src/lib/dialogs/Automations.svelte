@@ -61,7 +61,7 @@
 
   async function toggleEditor() {
     if (creating) {
-      if (await workspace.canLeaveSettings()) closeEditor()
+      if (await workspace.settings.canLeave()) closeEditor()
     } else {
       original = formValues()
       creating = true

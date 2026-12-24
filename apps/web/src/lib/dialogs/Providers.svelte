@@ -29,6 +29,8 @@
   const dirty = $derived(formValues() !== savedValues)
   const parsedModels = $derived([...new Set(models.split(/[,\n]/).map(model => model.trim()).filter(Boolean))])
   const endpoint = $derived(JSON.stringify([type, base.trim(), key, clearKey]))
+  const needsKey = $derived(selected && selected !== 'new' && selected.has_api_key && !clearKey && !key &&
+    (selected.type !== type || selected.base_url.replace(/\/+$/, '') !== base.trim().replace(/\/+$/, '')))
   const hasCatalog = $derived(discovered && discoveryFor === endpoint)
   const query = $derived(modelQuery.trim())
   const available = $derived(hasCatalog ? found.filter(model => model.toLowerCase().includes(query.toLowerCase())) : [])
@@ -64,11 +66,12 @@
   }
 
   async function switchEditor(provider: Provider | 'new') {
-    if (await workspace.canLeaveSettings()) edit(provider)
+    if (await workspace.settings.canLeave()) edit(provider)
   }
 
   async function save(event: SubmitEvent) {
     event.preventDefault()
+    if (needsKey) return
     await action(async () => {
       const fields = {
         type, name, base_url: base.trim(), models: parsedModels, hermes_session_header: hermes,
@@ -160,8 +163,9 @@
       <label>Base URL<input type="url" bind:value={base} placeholder="https://api.openai.com/v1" required /></label>
       <label>API Key
         <input type="password" bind:value={key} autocomplete="off" disabled={clearKey}
-          placeholder={selected !== 'new' && selected.has_api_key ? '留空则保留现有密钥' : '按上游配置填写（本地 Ollama 可留空）'} />
+          placeholder={needsKey ? '请重新填写密钥' : selected !== 'new' && selected.has_api_key ? '留空则保留现有密钥' : '按上游配置填写（本地 Ollama 可留空）'} />
       </label>
+      {#if needsKey}<p class="form-error">服务地址或接口类型已变更，请重新填写密钥或明确清除旧密钥。</p>{/if}
       {#if selected !== 'new' && selected.has_api_key}
         <label class="check-row"><input type="checkbox" bind:checked={clearKey} /> 清除已保存的密钥</label>
       {/if}
@@ -199,7 +203,7 @@
           {/if}
         </fieldset>
       {/if}
-      <SaveBar {workspace} {dirty} {busy} onSave={() => form?.requestSubmit()} onReset={() => edit(null)} />
+      <SaveBar {workspace} {dirty} {busy} canSave={!needsKey} onSave={() => form?.requestSubmit()} onReset={() => edit(null)} />
     </form>
   {/if}
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
-  import { ArrowDown, ArrowUp, Clock3, Forward, MessageSquare, MessageSquareText, Sparkles } from 'lucide-svelte'
+  import { ArrowDown, ArrowUp, Clock3, Forward, MessageSquareText, Sparkles } from 'lucide-svelte'
   import type { Attachment, Channel } from '@chiorim/shared'
   import { dayKey, formatDay, formatTime } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
@@ -9,14 +9,16 @@
   import Markdown from './Markdown.svelte'
   import Avatar from './Avatar.svelte'
   import AttachmentView from './Attachment.svelte'
+  import ChannelWelcome from './ChannelWelcome.svelte'
   import EmptyState from './EmptyState.svelte'
   import FeedSkeleton from './FeedSkeleton.svelte'
 
-  let { workspace, channel, thread = null, preview }: {
+  let { workspace, channel, thread = null, preview, startChat, addProject }: {
     workspace: Workspace; channel: Channel; thread?: string | null; preview: (file: Attachment) => void
+    startChat?: (username?: string) => void; addProject?: () => void
   } = $props()
 
-  const feed = $derived(workspace.feed(channel.id, thread))
+  const feed = $derived(workspace.messages.feed(channel.id, thread))
   const rows = $derived((feed?.rows ?? []).filter(message => !workspace.pendingDeleteIds.has(message.id)))
   const feedBlocks = $derived.by(() => {
     const out: Array<
@@ -46,16 +48,17 @@
     }
     return out
   })
-  const pending = $derived(workspace.pending.filter(row => row.channel === channel.id && (row.payload.thread_root_id ?? null) === thread))
-  const root = $derived(thread ? workspace.findMessage(thread) : undefined)
+  const pending = $derived(workspace.outbox.pending.filter(row => row.channel === channel.id && (row.payload.thread_root_id ?? null) === thread))
+  const root = $derived(thread ? workspace.messages.findMessage(thread) : undefined)
   const title = $derived(channel.type === 'dm' ? channel.dm_peer?.display_name ?? '私聊' : channel.name)
   const unreadMarker = $derived(!thread ? workspace.unreadStartId[channel.id] : null)
   const unreadCountAbove = $derived(!thread && unreadMarker ? rows.filter(r => r.id >= unreadMarker && r.author_id !== workspace.user?.id).length : 0)
   let viewport: HTMLDivElement
   let content: HTMLDivElement
   let atBottom = $state(true)
-  let unseenBelow = $state(0)
-  let lastSeenCount = $state(0)
+  let lastSeenId = $state('')
+  // Prepending history and updating a streamed reply are not new messages.
+  const unseenBelow = $derived(atBottom || !lastSeenId ? 0 : rows.filter(row => row.id > lastSeenId).length)
   let pendingClock = $state(Date.now())
   let loadingOlder = $state(false)
 
@@ -63,7 +66,7 @@
     const now = Date.now()
     pendingClock = now
     const timers = pending
-      .filter(row => row.state !== 'failed' && row.createdAt + 10_000 > now)
+      .filter(row => row.state === 'sending' && row.createdAt + 10_000 > now)
       .map(row => setTimeout(() => { pendingClock = Date.now() }, row.createdAt + 10_000 - now))
     return () => { for (const timer of timers) clearTimeout(timer) }
   })
@@ -83,7 +86,7 @@
     const digest = picked.map(r => `[${r.webhook_name ?? r.author.display_name}]: ${r.content.slice(0, 600)}`).join('\n')
     const bot = workspace.roomMembers.find(m => m.kind === 'bot' && !m.disabled)
     const prefix = bot ? `@${bot.username} 请帮我总结以下 ${picked.length} 条聊天记录并提炼待办：\n\n` : `请总结以下 ${picked.length} 条记录：\n\n`
-    workspace.saveDraft(channel.id, { text: prefix + digest, attachments: [] })
+    workspace.drafts.append(channel.id, null, prefix + digest)
     workspace.selecting = false
     workspace.selectedIds = []
     workspace.toast('已将选中消息填入输入框，可直接发给 Bot 总结', 'success')
@@ -99,20 +102,32 @@
     if (!viewport) return
     viewport.scrollTop = viewport.scrollHeight
     atBottom = true
-    unseenBelow = 0
-    lastSeenCount = rows.length
+    lastSeenId = rows.at(-1)?.id ?? ''
     markRead()
   }
 
   onMount(() => {
+    // Opening a disclosure is a reading action, not incoming content. Don't let
+    // follow-to-bottom move the summary out from under the pointer.
+    let frame = 0
+    const disclosure = (event: MouseEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('summary, button[aria-expanded]')) return
+      atBottom = false
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(updatePosition)
+    }
+    viewport.addEventListener('click', disclosure, true)
     const observer = new ResizeObserver(() => {
       if (atBottom && !loadingOlder && !workspace.highlightedId) bottom()
     })
     observer.observe(content)
+    observer.observe(viewport)
     const visible = () => { if (document.visibilityState === 'visible') markRead() }
     document.addEventListener('visibilitychange', visible)
     return () => {
       observer.disconnect()
+      cancelAnimationFrame(frame)
+      viewport.removeEventListener('click', disclosure, true)
       document.removeEventListener('visibilitychange', visible)
     }
   })
@@ -137,12 +152,7 @@
     const mainVisible = thread || !workspace.threadId || !window.matchMedia('(max-width: 950px)').matches
     if (mainVisible && (count || latest || root?.id)) untrack(() => {
       if (atBottom && !loadingOlder && !workspace.highlightedId) {
-        lastSeenCount = rows.length
-        unseenBelow = 0
-        void tick().then(bottom)
-      } else if (!atBottom && rows.length > lastSeenCount) {
-        unseenBelow += rows.length - lastSeenCount
-        lastSeenCount = rows.length
+        void tick().then(() => { if (atBottom) bottom() })
       }
     })
   })
@@ -153,19 +163,26 @@
     const height = viewport.scrollHeight
     const offset = viewport.scrollTop
     try {
-      await workspace.loadFeed(channel.id, thread, 'older')
+      await workspace.messages.loadFeed(channel.id, thread, 'older')
       await tick()
       if (viewport.isConnected) viewport.scrollTop = offset + viewport.scrollHeight - height
     } finally { loadingOlder = false }
   }
 
-  function scroll() {
+  function updatePosition() {
     atBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 48
-    if (atBottom) markRead()
-    else if (viewport.scrollTop <= 32 && !feed?.error) void older()
+    if (atBottom) {
+      lastSeenId = rows.at(-1)?.id ?? ''
+      markRead()
+    }
   }
 
-  async function resendPending(nonce: string, ch: string, payload: Workspace['pending'][number]['payload'], state: string) {
+  function scroll() {
+    updatePosition()
+    if (!atBottom && viewport.scrollTop <= 32 && !feed?.error) void older()
+  }
+
+  async function resendPending(nonce: string, ch: string, payload: Workspace['outbox']['pending'][number]['payload'], state: string) {
     if (state === 'unconfirmed') {
       const ok = await workspace.confirm({
         title: '确认重发',
@@ -174,7 +191,7 @@
       })
       if (!ok) return
     }
-    workspace.dismissPending(nonce)
+    workspace.outbox.dismiss(nonce)
     void workspace.submit(ch, payload).catch(error => workspace.report(error))
   }
 </script>
@@ -198,7 +215,7 @@
       {#if feed?.error}
         <div class="feed-status" role="alert">
           {feed.error}
-          <button type="button" class="button quiet" onclick={() => workspace.loadFeed(channel.id, thread, 'sync')}>重试</button>
+          <button type="button" class="button quiet" onclick={() => workspace.messages.loadFeed(channel.id, thread, 'sync')}>重试</button>
         </div>
       {/if}
 
@@ -214,7 +231,7 @@
         </div>
       {:else if !feed?.loaded && !feed?.error}
         <FeedSkeleton />
-      {:else if feed?.loaded && !thread && (rows.length || channel.topic || channel.system_context)}
+      {:else if feed?.loaded && !thread && rows.length && (channel.type !== 'dm' || channel.topic || channel.system_context)}
         <div class="room-start">
           <h2>{channel.type === 'dm' ? title : `# ${title}`}</h2>
           {#if channel.topic}<p>{channel.topic}</p>{/if}
@@ -228,7 +245,7 @@
         {#if thread}
           <EmptyState icon={MessageSquareText} title="还没有回复" description="在下方输入框回复这条消息" />
         {:else}
-          <EmptyState icon={MessageSquare} title="这里还没有消息" description="发第一条消息，或 @ 一个 Bot 开始协作" />
+          <ChannelWelcome {workspace} {channel} {title} {startChat} {addProject} />
         {/if}
       {/if}
 
@@ -245,7 +262,7 @@
           {@const previous = item.prev}
           {@const newDay = !previous || dayKey(previous.created_at) !== dayKey(row.created_at)}
           {@const group = !thread && !newDay && !row.reply_to_id && !row.webhook_name && !previous.webhook_name &&
-            previous.author_id === row.author_id && row.created_at - previous.created_at <= 300_000 &&
+            row.author.kind !== 'bot' && previous.author_id === row.author_id && row.created_at - previous.created_at <= 300_000 &&
             previous.status === 'done' && row.status === 'done' && channel.type !== 'board'}
           {#if newDay}
             <div class="date-divider"><time datetime={new Date(row.created_at).toISOString()}>{formatDay(row.created_at)}</time></div>
@@ -275,16 +292,16 @@
               <div class="message-status danger" role="status">
                 <span>发送失败{row.error ? ` · ${row.error}` : ''}</span>
                 <button class="button quiet" type="button" onclick={() => void resendPending(row.nonce, row.channel, row.payload, row.state)}>重试</button>
-                <button class="button quiet" type="button" onclick={() => workspace.dismissPending(row.nonce)}>删除</button>
+                <button class="button quiet" type="button" onclick={() => workspace.outbox.dismiss(row.nonce)}>删除</button>
               </div>
             {:else}
               <div class="message-status" role="status">
                 <Clock3 size={13} />
-                <span>{pendingClock - row.createdAt < 10_000 ? '发送中…' :
-                  row.state === 'unconfirmed' ? '网络较慢，发送结果待确认' : '网络较慢，仍在尝试'}</span>
+                <span>{row.state === 'unconfirmed' ? row.error || '发送结果待确认' :
+                  pendingClock - row.createdAt < 10_000 ? '发送中…' : '网络较慢，仍在尝试'}</span>
                 {#if row.state === 'unconfirmed'}
                   <button class="button quiet" type="button" onclick={() => void resendPending(row.nonce, row.channel, row.payload, row.state)}>重试</button>
-                  <button class="button quiet" type="button" onclick={() => workspace.dismissPending(row.nonce)}>删除</button>
+                  <button class="button quiet" type="button" onclick={() => workspace.outbox.dismiss(row.nonce)}>删除</button>
                 {/if}
               </div>
             {/if}

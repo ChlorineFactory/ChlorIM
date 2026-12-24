@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
   import { Archive, ArrowUp, ChevronRight, Copy, Folder, FolderOpen, LogOut, Plus, Shield, Sparkles, Trash2, UserMinus, Users, Webhook as WebhookIcon } from 'lucide-svelte'
   import { addMembersSchema, channelCreateSchema, channelPatchSchema, channelSchema, okResponseSchema } from '@chiorim/shared'
   import type { BridgeFsList, Channel, CreateChannelRequest, CreatedWebhook, Webhook } from '@chiorim/shared'
@@ -18,7 +18,13 @@
   const canManage = $derived(!room || workspace.user?.is_admin || workspace.user?.id === room.created_by || workspace.hasPerm('manage_channel', room))
   let tab = $state<'general' | 'members' | 'permissions' | 'webhooks'>('general')
   let type = $state<CreateChannelRequest['type']>('public')
-  let workspaceId = $state(untrack(() => room?.workspace_id ?? defaultWorkspaceId ?? workspace.active?.workspace_id ?? workspace.workspaces[0]?.id ?? ''))
+  const availableFolders = $derived(workspace.workspaces.filter(ws => ws.id === room?.workspace_id ||
+    (!ws.host_bot_id && !ws.work_dir) || workspace.canBindDevice(ws.host_bot_id)))
+  let workspaceId = $state(untrack(() => {
+    if (room) return room.workspace_id ?? ''
+    const preferred = defaultWorkspaceId ?? workspace.active?.workspace_id
+    return availableFolders.find(ws => ws.id === preferred)?.id ?? availableFolders[0]?.id ?? ''
+  }))
   let name = $state(untrack(() => room?.name ?? ''))
   let topic = $state(untrack(() => room?.topic ?? ''))
   let workDir = $state(untrack(() => room?.work_dir ?? ''))
@@ -39,23 +45,30 @@
 
   const selectedWs = $derived(workspace.workspaces.find(ws => ws.id === workspaceId))
   const hostOnline = $derived(Boolean(selectedWs?.host_bot_id && (workspace.presence[selectedWs.host_bot_id]?.online ?? workspace.directory[selectedWs.host_bot_id]?.online)))
-  const canBrowseSubfolder = $derived(selectedWs?.host_bot_id ? hostOnline : Boolean(selectedWs))
+  const canBind = $derived(workspace.canBindDevice(selectedWs?.host_bot_id))
+  const canBrowseSubfolder = $derived(canBind && (selectedWs?.host_bot_id ? hostOnline : Boolean(selectedWs)))
+  let listing: AbortController | undefined
+  onDestroy(() => listing?.abort())
 
   async function browseSubfolder(targetPath?: string) {
-    if (!selectedWs) return
-    if (selectedWs.host_bot_id && !hostOnline) return
+    if (!selectedWs || !canBrowseSubfolder) return
+    listing?.abort()
+    listing = new AbortController()
+    const { signal } = listing
     pickerOpen = true
     fsLoading = true
     fsError = ''
     try {
       const initial = targetPath ?? (selectedWs.work_dir || undefined)
-      fsData = selectedWs.host_bot_id
-        ? await listBridgeFs(selectedWs.host_bot_id, initial)
-        : await listHostFs(initial)
+      const data = selectedWs.host_bot_id
+        ? await listBridgeFs(selectedWs.host_bot_id, initial, signal)
+        : await listHostFs(initial, signal)
+      if (!signal.aborted) fsData = data
     } catch (failure) {
+      if (signal.aborted) return
       fsError = errorText(failure)
       fsData = null
-    } finally { fsLoading = false }
+    } finally { if (!signal.aborted) fsLoading = false }
   }
 
   function pickSubfolder(fullPath: string) {
@@ -242,8 +255,9 @@
       {#if workspace.workspaces.length}
         <label>所属文件夹分组
           <select bind:value={workspaceId} disabled={Boolean(room && !canManage)}
-            onchange={() => { pickerOpen = false; fsData = null; fsError = '' }}>
-            {#each workspace.workspaces as ws (ws.id)}
+            onchange={() => { listing?.abort(); pickerOpen = false; fsLoading = false; fsData = null; fsError = ''; workDir = '' }}>
+            {#if !workspaceId}<option value="">未分组</option>{/if}
+            {#each availableFolders as ws (ws.id)}
               <option value={ws.id}>{ws.name}{ws.work_dir ? ` (${ws.work_dir})` : ''}</option>
             {/each}
           </select>
@@ -253,6 +267,7 @@
 
     <label>频道名称<input bind:value={name} required maxlength={100} disabled={Boolean(room && !canManage)} placeholder="例如：frontend" /></label>
 
+    {#if canBind}
     <label>
       <span class="label-row-between">
         <span class="label-with-icon"><FolderOpen size={13} /> 绑定目录 / 子文件夹（可选）</span>
@@ -304,6 +319,9 @@
       </div>
     {/if}
 
+    {:else if resolvedPreview}
+      <p class="muted">执行目录由管理员或设备所有者管理：<code>{resolvedPreview}</code></p>
+    {/if}
     <label>Topic<textarea bind:value={topic} maxlength={1000} rows="2" disabled={Boolean(room && !canManage)} placeholder="频道用途"></textarea></label>
     <label>
       <span class="label-with-icon"><Sparkles size={13} /> 频道共享 Agent 上下文（可选）</span>
@@ -365,7 +383,7 @@
     <div class="settings-stack">
       <p class="muted">在设置中心配置此频道的角色和成员权限。</p>
       <button type="button" class="button primary self-start" onclick={async () => {
-        if (await workspace.openSettings('roles', { subTab: 'overrides', channelId: room.id })) close()
+        if (await workspace.settings.open('roles', { subTab: 'overrides', channelId: room.id })) close()
       }}>在设置中编辑此频道权限</button>
     </div>
   {:else}

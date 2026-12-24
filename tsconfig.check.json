@@ -6,6 +6,7 @@
       "@chiorim/shared": [
         "./packages/shared/src/index.ts"
       ],
+      "@chiorim/shared/cli": ["./packages/shared/src/cli/index.ts"],
       "@chiorim/shared/runtime-models": [
         "./packages/shared/src/runtime-models.ts"
       ]
@@ -17,6 +18,7 @@
     "packages/bridge/src",
     "packages/mcp/src",
     "tests",
+    "playwright.config.ts",
     "vitest.config.ts"
   ]
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { ArrowUp, AtSign, BarChart3, CalendarClock, Clock, Code2, Lock, MoreHorizontal, Paperclip, Quote, SlidersHorizontal, Smile, Sparkles, Terminal, Trash2, X } from 'lucide-svelte'
+  import { ArrowUp, AtSign, BarChart3, Bot, CalendarClock, Clock, Code2, Lock, MoreHorizontal, Paperclip, Quote, SlidersHorizontal, Smile, Sparkles, Terminal, Trash2, X } from 'lucide-svelte'
   import { sendMessageSchema } from '@chiorim/shared'
   import type { Attachment as FileAttachment, Member, ScheduledMessage, Sticker } from '@chiorim/shared'
   import { createScheduledMessage, deleteScheduledMessage, errorText, listScheduledMessages, upload } from '$lib/api'
@@ -30,7 +30,12 @@
   const canSend = $derived(workspace.hasPerm('send_messages', currentChannel))
   const canAttach = $derived(workspace.hasPerm('attach_files', currentChannel))
   const canPickModel = $derived(workspace.hasPerm('trigger_bots', currentChannel)
-    && workspace.roomMembers.some(member => member.kind === 'bot' && !member.disabled))
+    && workspace.roomAgents.length > 0)
+  const agentItems = $derived(workspace.roomAgents.map(member => ({
+    id: member.id, label: member.display_name, icon: Bot,
+    hint: '@' + member.username + (member.online ? ' · 在线' : ' · 离线'),
+    onSelect: () => void startChat(member.username),
+  })))
   const isArchived = $derived(Boolean(currentChannel?.archived_at))
   const slowModeSec = $derived(currentChannel?.slow_mode_seconds ?? 0)
 
@@ -102,11 +107,23 @@
   }
 
   function updateText(text: string, position: number) {
-    workspace.saveDraft(key, { ...draft, text })
+    workspace.drafts.set(key, { ...draft, text })
     caret = position
     highlighted = 0
     dismissed = ''
     if (text.trim() && !text.trim().startsWith('/')) workspace.announceTyping(channel, thread)
+  }
+
+  export async function startChat(username?: string) {
+    if (!canSend) return
+    if (username && !draft.text.split(/\s+/).includes('@' + username)) {
+      const next = '@' + username + ' ' + draft.text
+      if (next.length > 60000) { error = '消息过长，无法添加提及。'; return }
+      updateText(next, next.length)
+      await tick()
+    }
+    input?.focus()
+    input?.setSelectionRange(draft.text.length, draft.text.length)
   }
 
   async function chooseMention(member: Member) {
@@ -121,7 +138,7 @@
   }
 
   async function chooseSlash(item: SlashCommandItem) {
-    updateText(item.insert, item.insert.length)
+    updateText(item.insert + draft.text.slice(caret), item.insert.length)
     await tick()
     input?.focus()
     input?.setSelectionRange(caret, caret)
@@ -183,15 +200,19 @@
       code_quotes: codeQuotes.length ? codeQuotes : undefined,
     })
     if (!parsed.success) { error = parsed.error.issues[0]?.message ?? '消息格式有误。'; return }
+    const original = draft
+    const origin = key
     try {
-      const textBackup = draft.text
       const pending = workspace.submit(channel, parsed.data)
-      workspace.clearDraft(key)
+      workspace.drafts.delete(key)
       workspace.setReply(channel, thread, null)
       caret = 0
       await pending
-      if (textBackup.trim().startsWith('/')) input?.focus()
-    } catch (failure) { error = errorText(failure) }
+      if (original.text.trim().startsWith('/')) input?.focus()
+    } catch (failure) {
+      if (!workspace.drafts.get(origin)) workspace.drafts.set(origin, original)
+      error = errorText(failure)
+    }
   }
 
   function keydown(event: KeyboardEvent) {
@@ -220,9 +241,9 @@
   async function insertPrefix(symbol: '@' | '/') {
     const position = input?.selectionStart ?? draft.text.length
     const before = draft.text.slice(0, position)
-    const insert = symbol === '/' ? (before ? before : '/') : (before && !/\s$/.test(before) ? ' @' : '@')
+    const insert = before && !/\s$/.test(before) ? ' @' : '@'
     if (symbol === '/') {
-      updateText('/', 1)
+      updateText('/' + draft.text.replace(/^\//, ''), 1)
     } else {
       updateText(before + insert + draft.text.slice(input?.selectionEnd ?? position), position + insert.length)
     }
@@ -260,6 +281,8 @@
 
   async function submitSchedule(sendAtMs: number) {
     if (!draft.text.trim()) { error = '请先输入定时发送的消息内容'; return }
+    const original = draft
+    const origin = key
     scheduleBusy = true
     error = ''
     try {
@@ -271,7 +294,7 @@
         send_at: sendAtMs,
       })
       scheduledList = [...scheduledList, created].sort((a, b) => a.send_at - b.send_at)
-      workspace.saveDraft(key, { text: '', attachments: [] })
+      if (workspace.drafts.get(origin) === original) workspace.drafts.delete(origin)
       workspace.toast(`已设定定时发送：${formatStamp(sendAtMs)}`, 'success')
     } catch (e) {
       error = errorText(e)
@@ -444,12 +467,22 @@
         {/snippet}
       </Menu>
       {#if canPickModel}
-        <button class="button quiet composer-model-button" type="button" title="会话模型与思考" aria-haspopup="dialog"
-          onclick={() => { modelScope = key }}><SlidersHorizontal size={14} /> 模型与思考</button>
+        {#if currentChannel?.type !== 'dm'}
+          <Menu items={agentItems} label="选择 Agent">
+            {#snippet trigger(props)}
+              <button type="button" {...props} class="button quiet composer-model-button" aria-label="选择 Agent" title="选择 Agent">
+                <Bot size={16} /><span>Agent</span>
+              </button>
+            {/snippet}
+          </Menu>
+        {/if}
+        <button class="button quiet composer-model-button" type="button" title="会话模型与思考" aria-label="会话模型与思考" aria-haspopup="dialog"
+          onclick={() => { modelScope = key }}><SlidersHorizontal size={16} /><span>模型与思考</span></button>
       {/if}
       {#if slowModeSec > 0}
         <span class="slow-mode-pill" title={`慢速模式：每 ${slowModeSec} 秒可发言 1 次`}><Clock size={11} /> {slowModeSec}s</span>
       {/if}
+      <span class="composer-shortcut-hint">{workspace.enterSends ? 'Enter 发送 · Shift+Enter 换行' : 'Ctrl/⌘+Enter 发送'}</span>
       <button type="submit" class="send-button" title="发送" aria-label="发送消息"
         disabled={uploading > 0 || (!draft.text.trim() && !draft.attachments.length && !codeQuotes.length)}><ArrowUp size={16} strokeWidth={2.4} /></button>
     </div>
@@ -458,12 +491,7 @@
     }} />
   </form>
   {#if modelScope === key}
-    {#key key}<SessionModelDialog {workspace} {channel} {thread} close={() => { modelScope = '' }} />{/key}
-  {/if}
-  {#if focused && !draft.text && !draft.attachments.length && !codeQuotes.length}
-    <p class="composer-shortcut-hint">
-      {workspace.enterSends ? 'Enter 发送 · Shift+Enter 换行' : 'Ctrl/⌘+Enter 发送 · Enter 换行'} · / 命令 · @ 提及
-    </p>
+    {#key key}<SessionModelDialog {workspace} {channel} {thread} text={draft.text} close={() => { modelScope = '' }} />{/key}
   {/if}
   {/if}
 </div>

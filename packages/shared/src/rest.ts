@@ -17,7 +17,8 @@ const password = z.string().min(8).max(256)
 const channelName = z.string().trim().min(1).max(100)
 const topic = z.string().max(1000)
 const systemContext = z.string().max(16_000)
-const members = z.array(idSchema).max(100)
+export const MAX_MEMBERSHIP_IDS = 100
+const members = z.array(idSchema).max(MAX_MEMBERSHIP_IDS)
 const ulidPattern = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/
 
 export const loginSchema = z.object({ username: usernameSchema, password })

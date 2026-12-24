@@ -150,14 +150,14 @@ test('generates service templates with the absolute runtime, CLI and escaped she
   expect(unit).toContain('WantedBy=default.target')
 })
 
-test('sends attachment names to a Bridge in both the message context and current prompt', async () => {
+test('sends attachments and quote-only snapshots to a Bridge, not as interactive input', async () => {
   const h = await harness()
   const user = await h.person('admin')
   const bot = await h.api<BotWriteResponse>('POST', '/api/bots', user.token, {
     mode: 'bridge', username: 'attachment_bot', display_name: 'Files', driver_hint: 'custom',
   }, 201)
   const bridge = socket(h.wsUrl + '/ws/bridge', { Authorization: `Bearer ${bot.bot_token}` })
-  const frames: unknown[] = []
+  const frames: import('@chiorim/shared').BridgeDown[] = []
   bridge.on('message', raw => frames.push(JSON.parse(raw.toString())))
   await vi.waitFor(() => expect(frames[0]).toMatchObject({ type: 'bridge.welcome' }))
   bridge.send(JSON.stringify({ type: 'bridge.hello', hostname: 'fixture', driver: 'custom', cwd: '/project' }))
@@ -166,10 +166,23 @@ test('sends attachment names to a Bridge in both the message context and current
     id: bot.user_id, online: true, bot: expect.objectContaining({ runtime_meta: { hostname: 'fixture', driver: 'custom', cwd: '/project' } }),
   })))
   await h.api('POST', `/api/channels/${room.id}/messages`, user.token, {
-    content: '', attachments: [{ name: 'draft.md', size: 4, mime: 'text/plain', url: '/uploads/' + 'd'.repeat(32) }],
+    content: '', attachments: [await h.upload(user.token, 'draft.md')],
   }, 201)
   await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({
     type: 'run.start', prompt: '[Attachments: draft.md]',
     context: [expect.objectContaining({ content: '[Attachments: draft.md]' })],
   })))
+  const active = frames.find(frame => frame.type === 'run.start')!
+  await h.api('POST', '/api/channels/' + room.id + '/messages', user.token, {
+    content: '', reply_to_id: active.message_id,
+    code_quotes: [{ type: 'code_quote', rel_path: 'src/界面.ts', start_line: 3, end_line: 4, language: 'ts', snippet: 'first\n  second' }],
+  }, 201)
+  bridge.send(JSON.stringify({ type: 'run.done', run_id: active.run_id }))
+  const prompt = '[Code quote: src/界面.ts#L3-L4]\nfirst\n  second\n[/Code quote]'
+  await vi.waitFor(() => {
+    const review = frames.find(frame => frame.type === 'run.start' && frame !== active)
+    expect(review).toMatchObject({ type: 'run.start', prompt })
+    if (review?.type === 'run.start') expect(review.context.at(-1)?.content).toBe(prompt)
+  })
+  expect(frames.some(frame => frame.type === 'run.input')).toBe(false)
 })

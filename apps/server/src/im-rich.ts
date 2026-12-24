@@ -8,6 +8,7 @@ import type { App, Services } from './app.js'
 import { linkPreviews, messageEdits, messages, polls, pollVotes, stickers, users } from './db.js'
 import type { Database, MessageRow, PollRow } from './db.js'
 import { body, fail } from './errors.js'
+import { requireUploadedImage } from './upload-access.js'
 
 const URL_PATTERN = /https?:\/\/[^\s<>"'`)\]]+/gi
 const PREVIEW_TTL_MS = 24 * 60 * 60 * 1000
@@ -368,6 +369,7 @@ export function registerRichIm(app: App, { db, chat, permissions, richIm }: Serv
 
   app.post('/api/stickers', async c => {
     const input = await body(c, stickerCreateSchema)
+    requireUploadedImage(db, c.get('user').id, input.url, input.mime)
     const row = db.insert(stickers).values({
       id: randomUUID(),
       name: input.name,

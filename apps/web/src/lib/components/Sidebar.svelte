@@ -1,11 +1,12 @@
 <script lang="ts">
   import {
-    Archive, ArrowDownUp, BellOff, Bookmark, CheckCheck, ChevronDown, ChevronRight, Copy, Filter, Folder, FolderOpen,
-    FolderPlus, Inbox, PencilLine, Plus, Search, Settings, Settings2, Star, UsersRound, X,
+    Archive, ArrowDownUp, BellOff, Bookmark, Bot, CheckCheck, ChevronDown, ChevronRight, Copy, Filter, Folder, FolderOpen,
+    FolderPlus, Inbox, Monitor, PencilLine, Plus, Search, Settings, Settings2, Star, UsersRound, X,
   } from 'lucide-svelte'
   import { profilePatchSchema, userSchema } from '@chiorim/shared'
   import type { Channel, PresenceStatus, Workspace as FolderGroup } from '@chiorim/shared'
   import { api, copyText } from '$lib/api'
+  import { channelsByProject } from '$lib/channel-groups'
   import { shortPath } from '$lib/format'
   import { PRESENCE_META } from '$lib/presets'
   import { shortcuts } from '$lib/shortcuts'
@@ -13,11 +14,12 @@
   import RoomIcon from './RoomIcon.svelte'
   import Avatar from './Avatar.svelte'
 
-  let { workspace, open, blocked = false, close, openNewFolder, openEditFolder, openNewChannel, openDmPicker, openGroupDmPicker }: {
+  let { workspace, open, blocked = false, close, openDevices, openNewFolder, openEditFolder, openNewChannel, openDmPicker, openGroupDmPicker }: {
     workspace: Workspace
     open: boolean
     blocked?: boolean
     close: () => void
+    openDevices: () => void
     openNewFolder: () => void
     openEditFolder: (folder: FolderGroup) => void
     openNewChannel: (folderId?: string) => void
@@ -56,39 +58,22 @@
     return list
   }
 
-  const knownFolderIds = $derived(new Set(workspace.workspaces.map(item => item.id)))
+  const projects = $derived(channelsByProject(workspace.workspaces, workspace.channels.filter(matchesFilter)))
   const starredRooms = $derived(sortRooms(workspace.channels.filter(room => room.starred && !room.archived_at && matchesFilter(room))))
   const archivedRooms = $derived(workspace.channels.filter(room => Boolean(room.archived_at) && room.type !== 'dm'))
   const dms = $derived(workspace.channels.filter(room => room.type === 'dm' && matchesFilter(room))
     .sort((a, b) => (b.last_message_at ?? b.created_at) - (a.last_message_at ?? a.created_at)))
   const dmPeerIds = $derived(new Set(workspace.channels.filter(r => r.type === 'dm').map(room => room.dm_peer?.id).filter((id): id is string => Boolean(id))))
-  const quickBots = $derived(workspace.members.filter(member => member.kind === 'bot' && !dmPeerIds.has(member.id)))
-  const hasBoundFolder = $derived(workspace.workspaces.some(group => Boolean(group.work_dir)))
+  const agents = $derived(workspace.members.filter(member => member.kind === 'bot'))
+  const quickBots = $derived(agents.filter(member => !dmPeerIds.has(member.id)))
   const dmUnreadTotal = $derived(dms.reduce((sum, room) => sum + (room.muted ? 0 : room.unread_count), 0))
 
   function hasDraft(channelId: string) {
-    return channelId !== workspace.activeId && workspace.draftChannelIds.has(channelId)
-  }
-
-  function roomsFor(folder: FolderGroup, index: number) {
-    return sortRooms(workspace.channels.filter(room => {
-      if (room.type === 'dm' || room.archived_at) return false
-      if (!matchesFilter(room)) return false
-      if (room.workspace_id === folder.id) return true
-      return index === 0 && (!room.workspace_id || !knownFolderIds.has(room.workspace_id))
-    }))
+    return channelId !== workspace.activeId && workspace.drafts.channelIds.has(channelId)
   }
 
   function canManageFolder(folder: FolderGroup) {
     return Boolean(workspace.user?.is_admin || workspace.user?.id === folder.created_by)
-  }
-
-  function hostState(folder: FolderGroup) {
-    if (!folder.host_bot_id && !folder.host_name) return null
-    const bot = folder.host_bot_id ? workspace.allMembers.find(m => m.id === folder.host_bot_id) : undefined
-    const online = Boolean(folder.host_bot_id && (workspace.presence[folder.host_bot_id]?.online ?? bot?.online))
-    const label = bot?.bot?.runtime_meta?.hostname ?? folder.host_name ?? bot?.display_name ?? '已绑定设备'
-    return { online, label }
   }
 
   function toggleFolder(id: string) {
@@ -147,6 +132,24 @@
   {/if}
 {/snippet}
 
+{#snippet channelRow(room: Channel)}
+  <button class="nav-room" class:active={workspace.activeId === room.id}
+    class:has-unread={(room.mention_count ?? 0) > 0 || room.unread_count > 0 && !room.muted} class:is-muted={room.muted}
+    type="button" data-nav-channel={room.id} aria-current={workspace.activeId === room.id ? 'page' : undefined}
+    title={room.effective_work_dir ? `#${room.name} · 📁 ${room.effective_work_dir}` : `#${room.name}`}
+    onclick={() => go(room)}>
+    <span class="nav-room-icon"><RoomIcon type={room.type} /></span>
+    <span class="nav-room-main">
+      <span class="nav-room-label">
+        <span class="nav-room-name">{room.type === 'dm' ? room.dm_peer?.display_name ?? room.name : room.name}</span>
+        {@render draftIndicator(room.id)}
+      </span>
+      {#if room.work_dir}<small class="sub-dir-tag">{room.work_dir}</small>{/if}
+    </span>
+    {@render unreadIndicator(room)}
+  </button>
+{/snippet}
+
 <aside class="sidebar" class:drawer-open={open} inert={blocked} aria-label="频道与文件夹">
   <header class="workspace-brand">
     <div class="brand-lockup">
@@ -159,9 +162,8 @@
       <strong>ChiorIM</strong>
       <i class:online={workspace.connection === 'connected'} title={workspace.connection === 'connected' ? '实时连接中' : '重连中'}></i>
     </div>
-    <button type="button" class="icon-button" title="添加文件夹分组" aria-label="添加文件夹分组"
-      onclick={() => { close(); openNewFolder() }}>
-      <FolderPlus size={16} />
+    <button type="button" class="icon-button" title="新建频道" aria-label="新建频道" onclick={() => { close(); openNewChannel() }}>
+      <Plus size={18} />
     </button>
     <button type="button" class="icon-button mobile-only" aria-label="收起侧栏" title="收起侧栏" onclick={close}><X size={17} /></button>
   </header>
@@ -169,24 +171,37 @@
   <div class="sidebar-search">
     <button type="button" class="quick-jump" onclick={() => { close(); workspace.quickSwitchOpen = true }}>
       <Search size={13} />
-      <span>快速切换</span>
+      <span>搜索频道或成员</span>
       <kbd title={shortcuts.quickSwitch.label}>{shortcuts.quickSwitch.label.split(' / ')[0]}</kbd>
     </button>
     <button type="button" class="nav-room inbox-nav-btn" class:active={workspace.rightOpen && workspace.rightMode === 'inbox'}
       onclick={() => { close(); workspace.openRightPanel('inbox') }}>
       <span class="nav-room-icon"><Inbox size={14} /></span>
-      <span class="nav-room-name">收件箱 · @提及 / 任务 / 闹钟</span>
+      <span class="nav-room-name">收件箱</span>
       {#if workspace.unreadInboxCount > 0}
         <span class="mention-badge">{workspace.unreadInboxCount > 99 ? '99+' : workspace.unreadInboxCount}</span>
       {/if}
     </button>
+    <button class="nav-room" type="button" onclick={() => { close(); void workspace.settings.open('bots') }}>
+      <span class="nav-room-icon"><Bot size={16} /></span><span class="nav-room-name">Agent 管理</span>
+      <small>{agents.filter(item => item.online).length} 在线</small>
+    </button>
+    <button type="button" class="nav-room" onclick={() => { close(); openDevices() }}>
+      <span class="nav-room-icon"><Monitor size={16} /></span><span class="nav-room-name">远程设备</span>
+      {#if workspace.remoteDevices.length}
+        <small>{workspace.remoteDevices.filter(device => device.online).length}/{workspace.remoteDevices.length} 在线</small>
+      {/if}
+    </button>
+    <button type="button" class="nav-room" onclick={() => { close(); openNewFolder() }}>
+      <span class="nav-room-icon"><FolderPlus size={16} /></span><span class="nav-room-name">添加项目</span>
+    </button>
     <div class="sidebar-filter-row">
-      <button type="button" class="sidebar-chip" class:active={onlyUnread} onclick={() => { onlyUnread = !onlyUnread }}>
-        <Filter size={11} /> 仅看未读
+      <button type="button" class="sidebar-chip" aria-pressed={onlyUnread} class:active={onlyUnread} onclick={() => { onlyUnread = !onlyUnread }}>
+        <Filter size={11} /> 未读
       </button>
-      <button type="button" class="sidebar-chip" class:active={sortMode === 'recent'}
+      <button type="button" class="sidebar-chip" aria-pressed={sortMode === 'recent'} class:active={sortMode === 'recent'}
         onclick={() => { sortMode = sortMode === 'default' ? 'recent' : 'default' }}>
-        <ArrowDownUp size={11} /> {sortMode === 'recent' ? '按活跃排序' : '默认排序'}
+        <ArrowDownUp size={11} /> 最近活跃
       </button>
     </div>
   </div>
@@ -198,24 +213,13 @@
           <span class="cat-toggle"><Star size={12} /> <span class="cat-label">星标置顶</span></span>
         </div>
         {#each starredRooms as room (room.id)}
-          <button class="nav-room" class:active={workspace.activeId === room.id}
-            class:has-unread={(room.mention_count ?? 0) > 0 || room.unread_count > 0 && !room.muted} class:is-muted={room.muted}
-            type="button" data-nav-channel={room.id} onclick={() => go(room)}>
-            <span class="nav-room-icon"><RoomIcon type={room.type} /></span>
-            <span class="nav-room-main">
-              <span class="nav-room-label">
-                <span class="nav-room-name">{room.type === 'dm' ? room.dm_peer?.display_name ?? '私聊' : room.name}</span>
-                {@render draftIndicator(room.id)}
-              </span>
-            </span>
-            {@render unreadIndicator(room)}
-          </button>
+          {@render channelRow(room)}
         {/each}
       </section>
     {/if}
-    {#each workspace.workspaces as folder, index (folder.id)}
+    {#each workspace.workspaces as folder (folder.id)}
       {@const isOpen = !collapsed[folder.id]}
-      {@const rooms = roomsFor(folder, index)}
+      {@const rooms = sortRooms(projects.groups.get(folder.id) ?? [])}
       {@const unread = workspace.folderUnread(folder.id)}
       <section class="nav-group folder-group">
         <div class="nav-heading folder-head">
@@ -249,13 +253,13 @@
         </div>
 
         {#if isOpen}
-          {@const host = hostState(folder)}
+          {@const host = workspace.projectDevice(folder)}
           {#if folder.work_dir || host}
             <div class="folder-meta-row">
               {#if host}
                 <span class="device-pill" class:online={host.online}
-                  title={host.online ? `设备 ${host.label} 在线` : `设备 ${host.label} 当前离线，@Agent 任务将自动排队等待上线执行`}>
-                  <i></i>{host.label}{host.online ? '' : ' · 离线'}
+                  title={host.online ? `设备 ${host.name} 在线` : `设备 ${host.name} 当前离线，@Agent 任务将自动排队等待上线执行`}>
+                  <i></i>{host.name}{host.online ? '' : ' · 离线'}
                 </span>
               {/if}
               {#if folder.work_dir}
@@ -269,35 +273,22 @@
           {/if}
 
           {#each rooms as room (room.id)}
-            <button class="nav-room" class:active={workspace.activeId === room.id}
-              class:has-unread={(room.mention_count ?? 0) > 0 || room.unread_count > 0 && !room.muted} class:is-muted={room.muted}
-              type="button" data-nav-channel={room.id} aria-current={workspace.activeId === room.id ? 'page' : undefined}
-              title={room.effective_work_dir ? `#${room.name} · 📁 ${room.effective_work_dir}` : `#${room.name}`}
-              onclick={() => go(room)}>
-              <span class="nav-room-icon"><RoomIcon type={room.type} /></span>
-              <span class="nav-room-main">
-                <span class="nav-room-label">
-                  <span class="nav-room-name">{room.name}</span>
-                  {@render draftIndicator(room.id)}
-                </span>
-                {#if room.work_dir}<small class="sub-dir-tag">{room.work_dir}</small>{/if}
-              </span>
-              {@render unreadIndicator(room)}
-            </button>
-          {:else}
+            {@render channelRow(room)}
+          {/each}
+          {#if !rooms.length && !onlyUnread}
             <button class="nav-room empty-dm" type="button" onclick={() => { close(); openNewChannel(folder.id) }}>
               <Plus size={13} /> 新建频道
             </button>
-          {/each}
+          {/if}
         {/if}
       </section>
     {/each}
 
-    {#if !hasBoundFolder}
-      <button type="button" class="add-folder-cta" onclick={() => { close(); openNewFolder() }}>
-        <FolderPlus size={14} />
-        <span>添加项目文件夹分组</span>
-      </button>
+    {#if projects.unassigned.length}
+      <section class="nav-group">
+        <div class="nav-heading">未分组</div>
+        {#each sortRooms(projects.unassigned) as room (room.id)}{@render channelRow(room)}{/each}
+      </section>
     {/if}
 
     <section class="nav-group dm-section">
@@ -334,7 +325,7 @@
             {/if}
             <span class="dm-meta">
               <span class="nav-room-label">
-                <span class="nav-room-name">{peer?.display_name ?? '私聊'}</span>
+                <span class="nav-room-name">{peer?.display_name ?? room.name}</span>
                 {@render draftIndicator(room.id)}
               </span>
               {#if hasDraft(room.id) && workspace.drafts.get(room.id)?.text.trim()}
@@ -350,7 +341,7 @@
           </button>
         {/each}
 
-        {#each quickBots as bot (bot.id)}
+        {#each (onlyUnread ? [] : quickBots) as bot (bot.id)}
           <button class="nav-room dm-room" type="button" onclick={() => { close(); void workspace.dm(bot.id).catch(e => workspace.report(e)) }}>
             <Avatar user={bot} size={24} online={bot.online} />
             <span class="dm-meta">
@@ -361,7 +352,7 @@
           </button>
         {/each}
 
-        {#if !dms.length && !quickBots.length}
+        {#if !onlyUnread && !dms.length && !quickBots.length}
           <button class="nav-room empty-dm" type="button" onclick={() => { close(); openDmPicker() }}>
             <Plus size={13} /> 发起私聊
           </button>
@@ -433,7 +424,7 @@
           <Bookmark size={15} />
         </button>
         <button class="icon-button" type="button" title="设置中心" aria-label="设置中心"
-          onclick={() => { close(); statusMenu = false; void workspace.openSettings() }}>
+          onclick={() => { close(); statusMenu = false; void workspace.settings.open() }}>
           <Settings size={16} />
         </button>
       </div>

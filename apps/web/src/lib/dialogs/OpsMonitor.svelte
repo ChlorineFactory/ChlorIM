@@ -1,6 +1,8 @@
 <script lang="ts">
+  import DeviceMetrics from '$lib/components/DeviceMetrics.svelte'
+  import ExecutionTasks from '$lib/components/ExecutionTasks.svelte'
   import { onMount } from 'svelte'
-  import { Activity, Cpu, Database, Download, ExternalLink, HardDrive, RefreshCw, Server, ShieldCheck, Square } from 'lucide-svelte'
+  import { Activity, Cpu, Database, Download, ExternalLink, RefreshCw, Server, ShieldCheck } from 'lucide-svelte'
   import type { AuditLog, OpsLogEntry, OpsOverview, SystemVersion } from '@chiorim/shared'
   import { checkSystemVersion, downloadSystemBackup, errorText, getOpsLogs, getOpsOverview, listAuditLogs } from '$lib/api'
   import { formatStamp } from '$lib/format'
@@ -49,17 +51,9 @@
     error = ''
     try {
       await downloadSystemBackup()
-      workspace.toast('全量数据备份已开始下载', 'success')
+      workspace.toast('数据库与附件备份已开始下载', 'success')
     } catch (failure) { error = errorText(failure) }
     finally { backingUp = false }
-  }
-
-  async function abortRun(messageId: string) {
-    try {
-      await workspace.abort(messageId)
-      workspace.toast('已发送中止指令', 'info')
-      await refresh(false)
-    } catch (failure) { error = errorText(failure) }
   }
 
   onMount(() => { void refresh(false) })
@@ -79,7 +73,7 @@
     </div>
     <div class="row-between" style="gap: 6px;">
       <button type="button" class="button compact" disabled={backingUp} onclick={() => void backup()}>
-        <Download size={13} /> {backingUp ? '打包备份中…' : '一键导出全量备份'}
+        <Download size={13} /> {backingUp ? '打包备份中…' : '导出数据库与附件'}
       </button>
       <button type="button" class="button quiet compact" disabled={loading} onclick={() => void refresh(true)}>
         <RefreshCw size={13} /> 刷新
@@ -87,6 +81,7 @@
     </div>
   </div>
 
+  <p class="muted">备份含数据库、上传文件和校验清单，不含项目源码及密钥。请另行安全保管原 APP_SECRET 或数据目录下的 .secret 文件，恢复时必须使用。</p>
   {#if error}<p class="form-error" role="alert">{error}</p>{/if}
 
   {#if overview}
@@ -109,7 +104,7 @@
       <div class="manage-card ops-kpi">
         <small><Server size={12} /> 任务状态</small>
         <strong>{overview.active_runs.length} 运行中</strong>
-        <small>离线队列 {overview.queued_runs.length}</small>
+        <small>等待执行 {overview.queued_runs.length}</small>
       </div>
     </div>
 
@@ -128,14 +123,7 @@
             </div>
             <small class="muted">{dev.hostname ?? '未知主机'}{#if dev.cwd} · <code>{dev.cwd}</code>{/if}</small>
             {#if dev.metrics}
-              <div class="ops-metrics-row">
-                <span><Cpu size={11} /> Load {dev.metrics.cpu_load}</span>
-                <span><Activity size={11} /> RAM {dev.metrics.mem_used_pct}%</span>
-                {#if dev.metrics.disk_free_mb !== undefined}
-                  <span><HardDrive size={11} /> 磁盘剩余 {(dev.metrics.disk_free_mb / 1024).toFixed(1)} GB</span>
-                {/if}
-                <span>任务 {dev.metrics.active_tasks}</span>
-              </div>
+              <DeviceMetrics metrics={dev.metrics} />
             {/if}
           </article>
         {:else}
@@ -147,22 +135,7 @@
     {#if overview.active_runs.length || overview.queued_runs.length}
       <section class="ops-section">
         <h3>活跃任务与离线队列</h3>
-        <div class="manage-list">
-          {#each overview.active_runs as run (run.run_id)}
-            <div class="manage-card row-between">
-              <span><strong>@{run.bot_username}</strong> · 正在运行 · {formatStamp(run.started_at)}</span>
-              <button type="button" class="button quiet compact danger-on-hover" onclick={() => void abortRun(run.message_id)}>
-                <Square size={11} /> 中止
-              </button>
-            </div>
-          {/each}
-          {#each overview.queued_runs as q (q.message_id)}
-            <div class="manage-card row-between">
-              <span><strong>@{q.bot_username}</strong> · 离线排队中 · {formatStamp(q.created_at)}</span>
-              <button type="button" class="button quiet compact danger-on-hover" onclick={() => void abortRun(q.message_id)}>取消</button>
-            </div>
-          {/each}
-        </div>
+        <ExecutionTasks {workspace} {overview} refresh={() => void refresh(false)} />
       </section>
     {/if}
   {/if}

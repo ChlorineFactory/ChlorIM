@@ -1,12 +1,13 @@
-import { constants, createReadStream } from 'node:fs'
-import { mkdir, open } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { link, mkdir, open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { attachmentSchema } from '@chiorim/shared'
 import type { Attachment } from '@chiorim/shared'
 import { fail } from './errors.js'
 import { randomHex } from './security.js'
-import type { App } from './app.js'
+import type { App, Services } from './app.js'
+import { canReadUpload, registerUpload } from './upload-access.js'
 
 const imageMime = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp', 'image/x-icon', 'image/vnd.microsoft.icon'])
 const audioMime = new Set(['audio/webm', 'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/wav', 'audio/aac', 'audio/x-m4a', 'audio/flac'])
@@ -38,6 +39,7 @@ async function inspectUpload(dataDir: string, id: string, maxBytes = 100 * 1024 
   const path = join(dataDir, 'uploads', id)
   try {
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    let valid = false
     try {
       const info = await handle.stat()
       if (!info.isFile() || info.size > maxBytes + MAX_HEADER_BYTES) return
@@ -52,8 +54,9 @@ async function inspectUpload(dataDir: string, id: string, maxBytes = 100 * 1024 
       try { meta = JSON.parse(probe.subarray(0, end).toString('utf8')) } catch { return }
       const parsed = attachmentSchema.safeParse(meta)
       if (!parsed.success || parsed.data.url !== `/uploads/${id}` || parsed.data.size !== dataLength) return
-      return { path, metadata: parsed.data, start: dataStart }
-    } finally { await handle.close() }
+      valid = true
+      return { handle, metadata: parsed.data, start: dataStart }
+    } finally { if (!valid) await handle.close() }
   } catch (error) {
     if (['ENOENT', 'ELOOP', 'EISDIR', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return
     throw error
@@ -63,7 +66,7 @@ async function inspectUpload(dataDir: string, id: string, maxBytes = 100 * 1024 
 export async function readUpload(dataDir: string, id: string, maxBytes = 100 * 1024 * 1024) {
   const header = await inspectUpload(dataDir, id, maxBytes)
   if (!header) return
-  const handle = await open(header.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  const { handle } = header
   try {
     const data = Buffer.allocUnsafe(header.metadata.size)
     let offset = 0
@@ -76,7 +79,7 @@ export async function readUpload(dataDir: string, id: string, maxBytes = 100 * 1
   } finally { await handle.close() }
 }
 
-export function registerUploads(app: App, dataDir: string, uploadLimit: number, publicUploads: boolean) {
+export function registerUploads(app: App, { dataDir, db, permissions }: Services, uploadLimit: number, publicUploads: boolean) {
   const directory = join(dataDir, 'uploads')
   app.post('/api/uploads', async c => {
     let fields: FormData
@@ -102,53 +105,70 @@ export function registerUploads(app: App, dataDir: string, uploadLimit: number, 
       ...(durationMs !== undefined ? { duration_ms: Math.min(durationMs, 3600_000) } : {}),
     }
     await mkdir(directory, { recursive: true, mode: 0o700 })
-    // Write metadata line and payload with writev to avoid extra whole-file Buffer.concat copies.
-    const handle = await open(join(directory, id), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600)
+    const path = join(directory, id)
+    const temporary = path + '.part'
+    const handle = await open(temporary, 'wx', 0o600)
     try {
-      const header = Buffer.from(JSON.stringify(attachment) + '\n')
-      const body = new Uint8Array(await file.arrayBuffer())
-      await handle.writev([header, body])
-    } finally { await handle.close() }
+      await handle.writeFile(JSON.stringify(attachment) + '\n')
+      await handle.writeFile(file.stream())
+      await handle.sync()
+      await handle.close()
+      await link(temporary, path)
+      try {
+        c.get('recheckAuth')?.()
+        registerUpload(db, c.get('user').id, attachment)
+      } catch (error) {
+        await rm(path, { force: true })
+        throw error
+      }
+    } finally {
+      await handle.close()
+      await rm(temporary, { force: true })
+    }
     return c.json(attachment, 201)
   })
   app.get('/uploads/:filename', async c => {
     const upload = await inspectUpload(dataDir, c.req.param('filename'))
     if (!upload) fail(404, 'FILE_NOT_FOUND', 'File not found')
-    const total = upload.metadata.size
-    const isInline = imageMime.has(upload.metadata.mime) || audioMime.has(upload.metadata.mime) || videoMime.has(upload.metadata.mime)
-    c.header('Content-Type', upload.metadata.mime)
-    c.header('Accept-Ranges', 'bytes')
-    c.header('X-Content-Type-Options', 'nosniff')
-    c.header('Content-Security-Policy', "sandbox; default-src 'none'")
-    c.header('Cache-Control', publicUploads ? 'public, max-age=31536000, immutable' : 'private, no-store')
-    if (!isInline) c.header('Content-Disposition', 'attachment')
+    let streaming = false
+    try {
+      if (!publicUploads) c.get('recheckAuth')?.()
+      if (!publicUploads && !canReadUpload(db, permissions, c.get('user').id, upload.metadata.url)) {
+        fail(404, 'FILE_NOT_FOUND', 'File not found')
+      }
+      const total = upload.metadata.size
+      const isInline = imageMime.has(upload.metadata.mime) || audioMime.has(upload.metadata.mime) || videoMime.has(upload.metadata.mime)
+      c.header('Content-Type', upload.metadata.mime)
+      c.header('Accept-Ranges', 'bytes')
+      c.header('X-Content-Type-Options', 'nosniff')
+      c.header('Content-Security-Policy', "sandbox; default-src 'none'")
+      c.header('Cache-Control', publicUploads ? 'public, max-age=31536000, immutable' : 'private, no-store')
+      if (!isInline) c.header('Content-Disposition', 'attachment')
 
-    const range = c.req.header('Range')
-    if (range && total > 0) {
-      const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim())
-      if (!match || (!match[1] && !match[2])) {
-        c.header('Content-Range', `bytes */${total}`)
-        return c.body(null, 416)
+      const range = c.req.header('Range')
+      let start = 0
+      let end = total - 1
+      if (range) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim())
+        if (match) {
+          start = match[1] ? Number(match[1]) : Math.max(0, total - Number(match[2]))
+          if (match[1] && match[2]) end = Math.min(end, Number(match[2]))
+        }
+        if (!match || start > end || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)) {
+          c.header('Content-Range', `bytes */${total}`)
+          return c.body(null, 416)
+        }
+        c.header('Content-Range', `bytes ${start}-${end}/${total}`)
       }
-      let start = match[1] ? Number.parseInt(match[1], 10) : Math.max(0, total - Number.parseInt(match[2], 10))
-      let end = match[1] && match[2] ? Number.parseInt(match[2], 10) : total - 1
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || start > end) {
-        c.header('Content-Range', `bytes */${total}`)
-        return c.body(null, 416)
-      }
-      end = Math.min(end, total - 1)
-      const chunkLen = end - start + 1
-      c.header('Content-Range', `bytes ${start}-${end}/${total}`)
-      c.header('Content-Length', String(chunkLen))
-      const body = Readable.toWeb(createReadStream(upload.path, {
-        start: upload.start + start,
-        end: upload.start + end,
-      })) as ReadableStream<Uint8Array>
-      return c.body(body, 206)
+      c.header('Content-Length', String(end - start + 1))
+      const status = range ? 206 : 200
+      if (!total || c.req.method === 'HEAD') return c.body(null, status)
+      const stream = upload.handle.createReadStream({ signal: c.req.raw.signal, start: upload.start + start, end: upload.start + end })
+      const response = c.body(Readable.toWeb(stream, { strategy: { highWaterMark: 1 } }) as ReadableStream<Uint8Array>, status)
+      streaming = true
+      return response
+    } finally {
+      if (!streaming) await upload.handle.close()
     }
-
-    c.header('Content-Length', String(total))
-    const body = Readable.toWeb(createReadStream(upload.path, { start: upload.start })) as ReadableStream<Uint8Array>
-    return c.body(body)
   })
 }

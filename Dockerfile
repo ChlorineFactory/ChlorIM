@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1.7
-
 FROM node:22-alpine AS builder
 WORKDIR /app
 
@@ -20,10 +18,12 @@ COPY packages/ packages/
 COPY apps/ apps/
 COPY scripts/ scripts/
 
-RUN pnpm exec tsc -b \
+RUN --mount=type=cache,id=chiorim-pnpm,target=/root/.local/share/pnpm/store \
+    pnpm exec tsc -b \
+ && pnpm --filter @chiorim/web exec svelte-kit sync \
  && pnpm --filter @chiorim/web build \
  && node scripts/compress-web.mjs apps/web/dist \
- && pnpm --filter @chiorim/server deploy --prod --legacy /prod/server \
+ && pnpm --filter @chiorim/server deploy --prod --legacy --prefer-offline /prod/server \
  && cp -R apps/web/dist /prod/web \
  && test -f /prod/server/dist/index.js && test -f /prod/web/index.html \
  && find /prod/server/node_modules -type f \( -name "*.map" -o -name "*.md" -o -name "*.ts" ! -name "*.d.ts" \) -delete
@@ -45,6 +45,8 @@ COPY --from=builder --chown=chiorim:chiorim /prod/server /app/server
 COPY --from=builder --chown=chiorim:chiorim /prod/web /app/web
 
 USER chiorim
+RUN node /app/server/dist/index.js --version \
+ && cd /app/server && node -e "new (require('better-sqlite3'))(':memory:').close()"
 VOLUME ["/data"]
 EXPOSE 3000
 

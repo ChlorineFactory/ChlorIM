@@ -11,6 +11,9 @@
     openEmoji: () => void
   } = $props()
 
+  const shortcuts = ['quote', 'thread', 'copy', 'forward']
+  const primary = $derived(shortcuts.flatMap(id => items.filter(item => item.id === id)))
+  const more = $derived(items.filter(item => !shortcuts.includes(item.id)))
   const quickReactions = QUICK_EMOJIS.slice(0, 6)
 
   function pick(action: () => void) {
@@ -29,7 +32,15 @@
       <SmilePlus size={16} />
     </button>
   </div>
-  {#each items as item (item.id)}
+  <div class="shortcuts" role="group" aria-label="常用操作">
+    {#each primary as item (item.id)}
+      <button type="button" aria-label={item.label} disabled={item.disabled} onclick={() => pick(item.onSelect)}>
+        {#if item.icon}<item.icon size={18} />{/if}
+        {item.id === 'thread' ? '讨论串' : item.label}
+      </button>
+    {/each}
+  </div>
+  {#each more as item (item.id)}
     {#if item.separatorBefore}<hr />{/if}
     <button type="button" class="sheet-item" class:danger={item.danger} disabled={item.disabled}
       onclick={() => pick(item.onSelect)}>
@@ -40,9 +51,12 @@
 </Dialog>
 
 <style>
-  .quick-reactions { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 8px; }
-  .quick-reactions .icon-button { min-width: 40px; min-height: 40px; font-size: 17px; }
-  .sheet-item { display: flex; width: 100%; align-items: center; gap: 10px; min-height: 40px; padding: 6px 8px; border-radius: 6px; text-align: start; font-size: 13px; }
+  .quick-reactions { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; margin-bottom: 8px; }
+  .quick-reactions .icon-button { min-width: 0; width: 100%; min-height: 42px; font-size: 17px; }
+  .shortcuts { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 5px; margin-bottom: 10px; }
+  .shortcuts button { display: grid; place-items: center; gap: 5px; min-height: 64px; padding-block: 8px; border-radius: 9px; background: var(--hover); font-size: 12px; }
+  .shortcuts button:active { background: var(--active); }
+  .sheet-item { display: flex; width: 100%; align-items: center; gap: 10px; min-height: 44px; padding: 6px 8px; border-radius: 6px; text-align: start; font-size: 13px; }
   .sheet-item:hover, .sheet-item:focus-visible { background: var(--hover); }
   .sheet-item.danger { color: var(--red-text); }
   strong, small { display: block; }

@@ -1,12 +1,17 @@
 {
   "name": "@chiorim/shared",
-  "version": "0.1.0",
+  "version": "1.2.0",
   "type": "module",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "development": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./cli": {
+      "types": "./dist/cli/index.d.ts",
+      "development": "./src/cli/index.ts",
+      "default": "./dist/cli/index.js"
     },
     "./runtime-models": {
       "types": "./dist/runtime-models.d.ts",

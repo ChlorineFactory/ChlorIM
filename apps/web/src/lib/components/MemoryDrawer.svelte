@@ -148,7 +148,7 @@
           <div class="drawer-card-actions">
             <small class="push-right">{item.author_name} · {formatStamp(item.updated_at)}</small>
             <button type="button" class="icon-button" title="引用到输入框" aria-label="引用到输入框"
-              onclick={() => { workspace.appendDraft(channel.id, workspace.threadId, `参考项目记忆「${item.title}」：\n${item.content}\n`); workspace.toast('已引用记忆', 'success') }}>
+              onclick={() => { workspace.drafts.append(channel.id, workspace.threadId, `参考项目记忆「${item.title}」：\n${item.content}\n`); workspace.toast('已引用记忆', 'success') }}>
               <Quote size={13} />
             </button>
             <button type="button" class="icon-button" title={item.pinned ? '取消自动注入' : '开启自动注入'} aria-label={item.pinned ? '取消自动注入' : '开启自动注入'} disabled={busy}

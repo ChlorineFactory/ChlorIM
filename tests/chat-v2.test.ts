@@ -92,7 +92,7 @@ test('filters bookmarks and search by membership, updates boards, locates window
   const send = (content: string, extra = {}) => h.api<Message>('POST', path + '/messages', owner.token, { content, ...extra }, 201)
   const old = await send('Old entry')
   const first = await send('你好 Foo_bar')
-  const image = { url: '/uploads/' + 'a'.repeat(32), name: 'photo.png', mime: 'image/png', size: 100 }
+  const image = await h.upload(owner.token, 'photo.png', 'a'.repeat(100), 'image/png')
   const target = await send('你好 FOO_BAR', { attachments: [image] })
   const reply = await send('Thread entry', { thread_root_id: target.id })
   const latest = await send('New entry')

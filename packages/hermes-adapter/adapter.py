@@ -1001,6 +1001,7 @@ class ChlorIMAdapter(BasePlatformAdapter):
                 self._bot_username = event.get("username")
                 await self._ws_send({
                     "type": "bridge.hello",
+                    "interactive_input": True,
                     "hostname": self.hostname,
                     "driver": "hermes",
                     "cwd": self.cwd,

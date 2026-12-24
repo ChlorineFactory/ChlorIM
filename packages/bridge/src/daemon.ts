@@ -1,23 +1,25 @@
 import { execFile, spawnSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
-import { appendFileSync, closeSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statfs, statSync, writeFileSync } from 'node:fs'
 import { freemem, hostname, loadavg, totalmem, uptime } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { WebSocket } from 'ws'
-import { bridgeDownSchema, bridgeUpSchema } from '@chiorim/shared'
+import { bridgeDownSchema, bridgeUpSchema, CHIORIM_VERSION } from '@chiorim/shared'
 import type { BridgeUp, RunStart } from '@chiorim/shared'
+import { childEnvironment, type Steer } from '@chiorim/shared/cli'
 import { discoverRuntimeModels } from '@chiorim/shared/runtime-models'
 import { expandHome, readConfig, resolvedAgent, writePrivate } from './config.js'
 import type { BridgePaths } from './config.js'
-import { drivers } from './drivers.js'
+import { driverEnv, drivers } from './drivers.js'
 
 type ResolvedAgent = ReturnType<typeof resolvedAgent>
 type Status = { name: string; driver: string; cwd: string; connected: boolean; active_tasks: number; last_error?: string }
+export const BRIDGE_VERSION = CHIORIM_VERSION
 const CHECK_INTERVAL = 10_000
 const HEARTBEAT_TIMEOUT = 60_000
 
 function startTime(pid: number) {
-  return spawnSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).stdout?.trim()
+  return spawnSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8', env: { ...childEnvironment(), LC_ALL: 'C' } }).stdout?.trim()
 }
 
 export function daemonPid(path: string) {
@@ -61,13 +63,14 @@ function claimPid(path: string) {
 function connectAgent(config: ResolvedAgent, changed: () => void, log: (message: string) => void) {
   const url = new URL(config.server)
   if (!url.pathname.endsWith('/ws/bridge')) url.pathname = url.pathname.replace(/\/$/, '') + '/ws/bridge'
-  const tasks = new Map<string, { controller: AbortController; promise: Promise<unknown> }>()
+  const tasks = new Map<string, { controller: AbortController; promise: Promise<unknown>; steer?: Steer }>()
   let stopped = false
   let connected = false
   let lastError: string | undefined
   let socket: WebSocket | undefined
   let timer: NodeJS.Timeout | undefined
   let failures = 0
+  let replaced = false
   let activity = Date.now()
   const pythonRunner = config.driver === 'antigravity' && config.env.CHIOR_ANTIGRAVITY_BACKEND === 'python'
   const providesModels = Boolean(config.models) || (config.driver !== 'custom' && !pythonRunner)
@@ -80,13 +83,29 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
     ws.send(JSON.stringify(parsed.data), error => { if (error) ws.terminate() })
   }
 
+  function reportMetrics(ws: WebSocket) {
+    // The working directory may live on a different volume from the daemon.
+    statfs(config.cwd, (error, stats) => {
+      if (stopped || socket !== ws) return
+      const total = totalmem() || 1
+      send(ws, {
+        type: 'bridge.metrics',
+        cpu_load: Math.round((loadavg()[0] ?? 0) * 100) / 100,
+        mem_used_pct: Math.min(100, Math.max(0, Math.round(((total - freemem()) / total) * 1000) / 10)),
+        disk_free_mb: error ? undefined : Math.max(0, Math.floor(stats.bavail * stats.bsize / 1024 ** 2)),
+        active_tasks: tasks.size,
+        uptime_s: Math.floor(uptime()),
+      })
+    })
+  }
+
   async function listModels(ws: WebSocket, requestId: string, workDir?: string) {
     try {
       const cwd = resolveRunCwd(workDir)
       const catalog = config.models ? { default_model: config.model ?? null, models: config.models }
         : config.driver === 'custom' || pythonRunner ? null
           : await discoverRuntimeModels(config.driver, {
-            cwd, env: { ...process.env, ...config.env }, endpoint: config.endpoint, apiKey: config.api_key,
+            cwd, env: driverEnv(config), endpoint: config.endpoint, apiKey: config.api_key,
           })
       if (catalog && config.model) catalog.default_model = config.model
       send(ws, { type: 'models.list.result', request_id: requestId, catalog })
@@ -120,8 +139,7 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
     })
   }
 
-  function resolveRunCwd(workDir?: string) {
-    if (!workDir) return config.cwd
+  function resolveRunCwd(workDir = config.cwd) {
     const candidate = expandHome(workDir)
     let targetReal: string
     try {
@@ -251,16 +269,22 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
       return
     }
     const args = op === 'status'
-      ? ['status', '--porcelain=v2', '--branch', '-uall']
-      : ['diff', '--no-color', ...(staged ? ['--cached'] : []), ...(filePath ? ['--', filePath] : [])]
-    execFile('git', args, {
+      ? ['-c', 'status.relativePaths=false', 'status', '--porcelain=v2', '--branch', '-uall', '--', '.']
+      : ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--relative', ...(staged ? ['--cached'] : []), ...(filePath ? ['--', ':(top,literal)' + filePath] : [])]
+    // Keep pathspecs repo-relative across Git versions; only show the channel subtree.
+    execFile('git', ['-c', 'core.quotePath=false', ...args], {
       cwd: dirReal, timeout: 10_000, maxBuffer: 2 * 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+      env: { ...childEnvironment(), GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
     }, (error, stdout, stderr) => {
-      send(ws, {
-        type: 'git.exec.result', request_id, ok: !error,
+      const reply = (channel_prefix?: string) => send(ws, {
+        type: 'git.exec.result', request_id, ok: !error, channel_prefix,
         stdout: (stdout ?? '').slice(0, 2_000_000),
         stderr: (stderr ?? '').slice(0, 60_000),
+      })
+      if (error || op !== 'status') return reply()
+      // Porcelain paths are repo-relative; file previews are channel-relative.
+      execFile('git', ['rev-parse', '--show-prefix'], { cwd: dirReal, timeout: 1500, maxBuffer: 4097 }, (err, prefix) => {
+        reply(err ? undefined : prefix.replace(/\r?\n$/, ''))
       })
     })
   }
@@ -290,6 +314,11 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
         } else {
           send(ws, { ...event, type: 'run.delta', run_id: request.run_id })
         }
+      }, steer => {
+        const task = tasks.get(request.run_id)
+        if (!task || !request.pi_steering || controller.signal.aborted) return
+        task.steer = steer
+        send(ws, { type: 'run.steer.ready', run_id: request.run_id })
       })
       if (!controller.signal.aborted) send(ws, { type: 'run.done', run_id: request.run_id, external_session_id })
     }).catch(error => {
@@ -310,6 +339,13 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
       headers: { Authorization: `Bearer ${config.token}` }, handshakeTimeout: 10_000, maxPayload: 32 * 1024 * 1024,
     })
     socket = ws
+    let connectedAt: number | undefined
+    // A proxy can complete the upgrade without ever delivering a welcome frame.
+    const welcome = setTimeout(() => {
+      if (stopped || socket !== ws || connected) return
+      lastError = 'Timed out waiting for bridge.welcome'
+      ws.terminate()
+    }, 15_000)
     ws.on('error', (error: Error) => {
       if (socket !== ws || stopped) return
       lastError = error.message || 'WebSocket connection error'
@@ -319,46 +355,41 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
     ws.on('ping', () => { activity = Date.now() })
     ws.on('pong', () => { activity = Date.now() })
     ws.on('message', (raw, binary) => {
+      if (stopped || socket !== ws || ws.readyState !== WebSocket.OPEN) return
       activity = Date.now()
-      if (stopped || socket !== ws) return
       try {
         if (binary) throw new Error('Expected a text frame')
         const event = bridgeDownSchema.parse(JSON.parse(raw.toString()))
         if (event.type === 'bridge.welcome') {
+          if (connected) throw new Error('Unexpected bridge.welcome')
+          clearTimeout(welcome)
           send(ws, {
             type: 'bridge.hello',
             hostname: hostname().slice(0, 255),
             driver: config.driver,
             cwd: config.cwd,
             allowed_roots: effectiveRoots(),
-            version: '0.8.0',
+            version: BRIDGE_VERSION,
             session_model_options: providesModels,
+            interactive_input: false,
+            ...(config.driver === 'pi' ? { pi_steering: true } : {}),
           })
           connected = true
           lastError = undefined
-          failures = 0
+          connectedAt = Date.now()
           log(`${config.name} connected`)
           changed()
-          const total = totalmem() || 1
-          send(ws, {
-            type: 'bridge.metrics',
-            cpu_load: Math.round((loadavg()[0] ?? 0) * 100) / 100,
-            mem_used_pct: Math.min(100, Math.max(0, Math.round(((total - freemem()) / total) * 1000) / 10)),
-            active_tasks: tasks.size,
-            uptime_s: Math.floor(uptime()),
-          })
+          reportMetrics(ws)
         } else if (event.type === 'ping') {
           send(ws, { type: 'pong' })
-          const total = totalmem() || 1
-          send(ws, {
-            type: 'bridge.metrics',
-            cpu_load: Math.round((loadavg()[0] ?? 0) * 100) / 100,
-            mem_used_pct: Math.min(100, Math.max(0, Math.round(((total - freemem()) / total) * 1000) / 10)),
-            active_tasks: tasks.size,
-            uptime_s: Math.floor(uptime()),
-          })
+          reportMetrics(ws)
         } else if (connected && event.type === 'run.abort') {
           tasks.get(event.run_id)?.controller.abort()
+        } else if (connected && event.type === 'run.steer') {
+          const task = tasks.get(event.run_id)
+          const status = task?.steer && !task.controller.signal.aborted
+            ? task.steer(event.instruction) : Promise.resolve('rejected' as const)
+          void status.catch(() => 'unknown' as const).then(result => send(ws, { type: 'run.steer.result', request_id: event.request_id, status: result }))
         } else if (connected && event.type === 'run.start') {
           execute(ws, event)
         } else if (connected && event.type === 'models.list') {
@@ -377,25 +408,40 @@ function connectAgent(config: ResolvedAgent, changed: () => void, log: (message:
         ws.close(1008, 'Invalid server frame')
       }
     })
-    ws.on('close', (code) => {
+    ws.on('close', (code, reason) => {
+      clearTimeout(welcome)
       if (socket !== ws || stopped) return
       socket = undefined
       connected = false
       for (const task of tasks.values()) task.controller.abort()
+      if (code === 4001 && reason.toString() === 'Replaced by a new Bridge connection') {
+        replaced = true
+        lastError = 'Another Bridge took over this Agent. Reload or restart to reconnect.'
+        log(config.name + ': ' + lastError)
+        changed()
+        return
+      }
+      // Short-lived upgrades must not keep resetting the backoff.
+      if (connectedAt !== undefined && Date.now() - connectedAt >= 30_000) failures = 0
+      const ceiling = Math.min(30_000, 500 * 2 ** Math.min(failures++, 8))
+      const delay = Math.round(ceiling * (0.8 + Math.random() * 0.2))
+      lastError ??= 'Disconnected (' + code + ')'
+      log(config.name + ' disconnected (' + code + '). Reconnecting in ' + delay + 'ms.')
       changed()
-      const delay = Math.min(30_000, 500 * 2 ** Math.min(failures++, 8))
-      log(`${config.name} disconnected (${code}). Reconnecting.`)
-      timer = setTimeout(open, Math.round(delay * (0.8 + Math.random() * 0.2)))
+      timer = setTimeout(open, delay)
     })
   }
 
   const heartbeat = setInterval(() => {
-    if (socket && Date.now() - activity > HEARTBEAT_TIMEOUT) socket.terminate()
-    else if (socket?.readyState === WebSocket.OPEN) socket.ping()
+    if (socket && Date.now() - activity > HEARTBEAT_TIMEOUT) {
+      lastError = 'Heartbeat timed out'
+      socket.terminate()
+    } else if (socket?.readyState === WebSocket.OPEN) socket.ping()
   }, CHECK_INTERVAL)
   open()
   return {
     config,
+    get replaced() { return replaced },
     status: (): Status => ({ name: config.name, driver: config.driver, cwd: config.cwd, connected, active_tasks: tasks.size, ...(lastError ? { last_error: lastError } : {}) }),
     async stop() {
       stopped = true
@@ -427,7 +473,7 @@ export function startDaemon(paths: BridgePaths) {
   function apply(next: ReturnType<typeof readConfig>) {
     const desired = new Map(next.agents.map(agent => [agent.name, resolvedAgent(agent, next, paths.directory)]))
     for (const [name, connection] of agents) {
-      if (isDeepStrictEqual(connection.config, desired.get(name))) { desired.delete(name); continue }
+      if (!connection.replaced && isDeepStrictEqual(connection.config, desired.get(name))) { desired.delete(name); continue }
       agents.delete(name)
       const stopping = connection.stop().finally(() => retired.delete(stopping))
       retired.add(stopping)

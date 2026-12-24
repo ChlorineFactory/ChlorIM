@@ -74,7 +74,7 @@
     try {
       await remove('/auth/sessions/' + session.id)
       if (session.current) {
-        workspace.clearSettings()
+        workspace.settings.clear()
         await workspace.bootstrap()
         return
       }

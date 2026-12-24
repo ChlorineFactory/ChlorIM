@@ -1,3 +1,4 @@
+import { childEnvironment } from '@chiorim/shared/cli'
 import { spawn, spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { accessSync, constants } from 'node:fs'
@@ -95,7 +96,7 @@ let cachedPython3: boolean | undefined
 function hasPython3Pty(): boolean {
   if (cachedPython3 !== undefined) return cachedPython3
   if (process.platform === 'win32') { cachedPython3 = false; return false }
-  const res = spawnSync('python3', ['-c', 'import pty, termios, fcntl'], { stdio: 'ignore', timeout: 2000 })
+  const res = spawnSync('python3', ['-c', 'import pty, termios, fcntl'], { stdio: 'ignore', timeout: 2000, env: childEnvironment() })
   cachedPython3 = res.status === 0
   return cachedPython3
 }
@@ -118,12 +119,12 @@ function sendFrame(ws: WebSocket, frame: TerminalDown) {
   ws.send(JSON.stringify(frame), err => { if (err) ws.terminate() })
 }
 
-export function attachTerminal(ws: WebSocket, cwd: string, cols = 100, rows = 28) {
+export function attachTerminal(ws: WebSocket, cwd: string, cols: number, rows: number, authorized: () => boolean) {
   const shell = defaultShell()
   const usePty = hasPython3Pty()
   const useGroup = process.platform !== 'win32'
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...childEnvironment(),
     TERM: 'xterm-256color',
     COLORTERM: 'truecolor',
     LANG: process.env.LANG || 'en_US.UTF-8',
@@ -146,6 +147,16 @@ export function attachTerminal(ws: WebSocket, cwd: string, cols = 100, rows = 28
 
   let closed = false
   let idleTimer: NodeJS.Timeout | undefined
+  const accessTimer = setInterval(checkAccess, 5000)
+  accessTimer.unref()
+
+  function checkAccess() {
+    if (closed) return false
+    if (authorized()) return true
+    cleanup()
+    ws.close(4001, 'Terminal access ended')
+    return false
+  }
 
   function killProcess() {
     if (!child.pid) return
@@ -163,6 +174,7 @@ export function attachTerminal(ws: WebSocket, cwd: string, cols = 100, rows = 28
   }
 
   function resetIdle() {
+    if (closed) return
     if (idleTimer) clearTimeout(idleTimer)
     idleTimer = setTimeout(() => {
       sendFrame(ws, { type: 'error', message: 'Terminal idle timeout (15 minutes)' })
@@ -173,6 +185,7 @@ export function attachTerminal(ws: WebSocket, cwd: string, cols = 100, rows = 28
   function cleanup() {
     if (closed) return
     closed = true
+    clearInterval(accessTimer)
     if (idleTimer) clearTimeout(idleTimer)
     killProcess()
   }
@@ -180,6 +193,7 @@ export function attachTerminal(ws: WebSocket, cwd: string, cols = 100, rows = 28
   resetIdle()
   sendFrame(ws, { type: 'ready', cwd, shell, pty: usePty })
 
+  child.stdin?.on('error', () => { cleanup(); ws.close(1011, 'Shell input closed') })
   child.stdout?.on('data', (chunk: Buffer) => {
     resetIdle()
     sendFrame(ws, { type: 'output', data: chunk.toString('utf8') })
@@ -195,6 +209,7 @@ export function attachTerminal(ws: WebSocket, cwd: string, cols = 100, rows = 28
   child.once('close', (code, signal) => {
     if (!closed) {
       closed = true
+      clearInterval(accessTimer)
       if (idleTimer) clearTimeout(idleTimer)
       sendFrame(ws, { type: 'exit', code, signal })
       ws.close(1000, 'Shell exited')
@@ -202,7 +217,7 @@ export function attachTerminal(ws: WebSocket, cwd: string, cols = 100, rows = 28
   })
 
   ws.on('message', (raw, binary) => {
-    if (closed || binary) return
+    if (binary || !checkAccess()) return
     resetIdle()
     try {
       const parsed = terminalUpSchema.parse(JSON.parse(raw.toString()))

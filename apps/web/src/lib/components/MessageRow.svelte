@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
   import {
-    BellRing, Bookmark, Brain, Check, CheckCheck, CheckCircle2, CheckSquare, ChevronDown, Circle, Clock, Code2, Copy, CornerUpLeft, ExternalLink, Forward, GitFork, HelpCircle, History, Layers, Link2, MessageSquare,
-    MoreHorizontal, Pencil, Pin, PinOff, Quote, RotateCcw, Send, ShieldAlert, SmilePlus, Square, Trash2, Webhook, Wrench, X,
+    BellRing, Bookmark, Check, CheckCheck, CheckCircle2, CheckSquare, Circle, Code2, Copy, CornerUpLeft, ExternalLink, Forward, GitFork, HelpCircle, History, Layers, Link2, MessageSquare,
+    MoreHorizontal, Pencil, Pin, PinOff, Quote, RotateCcw, Send, ShieldAlert, SmilePlus, Trash2, Webhook, X,
   } from 'lucide-svelte'
   import type { Attachment as FileAttachment, Message, MessageEdit, User } from '@chiorim/shared'
   import { messagePatchSchema, messageSchema } from '@chiorim/shared'
+  import AgentRun from './AgentRun.svelte'
   import Avatar from './Avatar.svelte'
   import Attachment from './Attachment.svelte'
   import EmojiPicker from './EmojiPicker.svelte'
@@ -43,10 +44,6 @@
   )
   const bookmarked = $derived(workspace.bookmarkIds.has(message.id))
   const highlighted = $derived(workspace.highlightedId === message.id)
-  const thinking = $derived(message.blocks.filter(block => block.type === 'thinking').map(block => block.text).join('\n'))
-  const toolCalls = $derived(message.blocks.filter(block => block.type === 'tool_call'))
-  const runningTool = $derived([...toolCalls].reverse().find(block => block.status === 'running'))
-  const failedToolCount = $derived(toolCalls.filter(block => block.status === 'error').length)
   const promptBlocks = $derived(message.blocks.filter(block => block.type === 'prompt'))
   const forwardBlocks = $derived(message.blocks.filter(block => block.type === 'forward'))
   const linkPreviewBlocks = $derived(message.blocks.filter(block => block.type === 'link_preview'))
@@ -83,7 +80,7 @@
   let error = $state('')
 
   const canThread = $derived(!message.thread_root_id && !threadRoot)
-  const canRegenerate = $derived(isBotMsg && message.status !== 'streaming' && !author.disabled)
+  const canRegenerate = $derived(isBotMsg && workspace.hasPerm('send_messages') && workspace.hasPerm('trigger_bots') && message.status !== 'streaming' && message.status !== 'queued' && !author.disabled)
   const actions = $derived(buildMessageActions(message))
 
   function cancelLongPress() {
@@ -171,14 +168,16 @@
     })
   }
 
+  function copyMessage() {
+    void action(async () => {
+      await copyText(message.content)
+      workspace.toast('已复制消息文本', 'success')
+    })
+  }
+
   function buildMessageActions(row: Message): MenuItem[] {
     const items: MenuItem[] = [
-      {
-        id: 'copy', label: '复制文本', icon: Copy, onSelect: () => void action(async () => {
-          await copyText(row.content)
-          workspace.toast('已复制消息文本', 'success')
-        }),
-      },
+      { id: 'copy', label: '复制文本', icon: Copy, disabled: !row.content, onSelect: copyMessage },
       { id: 'link', label: '复制消息链接', icon: Link2, onSelect: () => copyMessageLink(row) },
       { id: 'forward', label: '转发消息', icon: Forward, onSelect: () => workspace.openForward([row.id]) },
     ]
@@ -195,7 +194,7 @@
     )
     if (canRegenerate) items.push({ id: 'regenerate', label: '重新生成', icon: RotateCcw, onSelect: () => void action(() => workspace.regenerate(row.id)) })
     items.push({ id: 'quote', label: '引用回复', icon: Quote, separatorBefore: true, onSelect: () => quote(row) })
-    if (canThread) items.push({ id: 'thread', label: '回复进 Thread', icon: CornerUpLeft, onSelect: () => workspace.openThread(row.id) })
+    if (canThread) items.push({ id: 'thread', label: '在讨论串中回复', icon: CornerUpLeft, onSelect: () => workspace.openThread(row.id) })
     if (canEdit && row.status !== 'streaming') items.push({ id: 'edit', label: '编辑消息', icon: Pencil, onSelect: beginEdit })
     if (canEdit) items.push({ id: 'delete', label: '删除消息', icon: Trash2, separatorBefore: true, danger: true, onSelect: () => void deleteMessage() })
     return items
@@ -205,8 +204,7 @@
     const trimmed = value.trim()
     if (!trimmed) return
     return action(async () => {
-      const updated = await respondPrompt(message.id, { prompt_id: promptId, value: trimmed, label })
-      workspace.applyMessage(updated)
+      await workspace.messages.runAction(message.id, () => respondPrompt(message.id, { prompt_id: promptId, value: trimmed, label }))
       customReplies = { ...customReplies, [promptId]: '' }
     })
   }
@@ -223,7 +221,7 @@
     return action(async () => {
       const patch = messagePatchSchema.parse({ content })
       const row = await api(`/messages/${message.id}`, messageSchema, 'PATCH', patch)
-      workspace.applyMessage(row)
+      workspace.messages.applyMessage(row)
       editing = false
     })
   }
@@ -232,7 +230,7 @@
     const row = message
     const recallableText = isOwn && !hasFiles && row.content.trim() && Date.now() - row.created_at <= 120_000
       ? row.content : null
-    if (isOwn && !row.reply_count && !workspace.findMessage(row.id)?.reply_count) {
+    if (isOwn && !row.reply_count && !workspace.messages.findMessage(row.id)?.reply_count) {
       workspace.deferDelete(row, recallableText)
       return
     }
@@ -280,14 +278,6 @@
   </div>
 
   <div class="message-body">
-    {#if message.reply_to}
-      <button type="button" class="quote-banner" onclick={() => void workspace.jumpToMessage(message.channel_id, message.reply_to!.id, message.thread_root_id)}>
-        <Quote size={12} />
-        <strong>{message.reply_to.author_name}</strong>
-        <span>{message.reply_to.content || '查看原消息'}</span>
-      </button>
-    {/if}
-
     {#if !group}
       <header class="message-byline">
         <button type="button" class="author-trigger" style={roleColor ? `color:${roleColor}` : ''}
@@ -317,49 +307,16 @@
       </header>
     {/if}
 
-    {#if thinking}
-      <details class="thinking">
-        <summary><Brain size={14} /> 思考过程 {#if message.status === 'streaming'}<span class="thinking-pulse"></span>{/if}<ChevronDown size={13} /></summary>
-        <div>{thinking}</div>
-      </details>
+    {#if message.reply_to}
+      <button type="button" class="quote-banner" onclick={() => void workspace.jumpToMessage(message.channel_id, message.reply_to!.id, message.thread_root_id)}>
+        <Quote size={12} />
+        <strong>{message.reply_to.author_name}</strong>
+        <span>{message.reply_to.content || '查看原消息'}</span>
+      </button>
     {/if}
 
-    {#if toolCalls.length}
-      <details class="tool-group">
-        <summary>
-          <Wrench size={13} />
-          {#if runningTool}
-            <span class="spinner"></span>
-            <span class="tool-group-title">正在执行工具（{toolCalls.length} 项 · <code>{runningTool.name}</code>）</span>
-          {:else}
-            <span class="tool-group-title">
-              工具调用（{toolCalls.length} 项{#if failedToolCount} · <span class="danger-text">{failedToolCount} 失败</span>{:else} · 已完成{/if}）
-            </span>
-          {/if}
-          <ChevronDown size={13} />
-        </summary>
-        <div class="tool-group-body">
-          {#each toolCalls as block (block.id)}
-            <details class="tool-block">
-              <summary>
-                <Wrench size={12} />
-                <code>{block.name}</code>
-                <span class="tool-state" class:done={block.status === 'done'} class:failed={block.status === 'error'}>
-                  {#if block.status === 'running'}<span class="spinner"></span> 运行中
-                  {:else if block.status === 'done'}<Check size={12} /> 完成
-                  {:else}<X size={12} /> 失败{/if}
-                </span>
-                <ChevronDown size={12} />
-              </summary>
-              <div class="tool-payload">
-                {#if block.input !== undefined}<span>输入</span><pre>{typeof block.input === 'string' ? block.input : JSON.stringify(block.input, null, 2)}</pre>{/if}
-                {#if block.output !== undefined}<span>输出</span><pre>{typeof block.output === 'string' ? block.output : JSON.stringify(block.output, null, 2)}</pre>{/if}
-                {#if block.input === undefined && block.output === undefined}<span>暂无工具详情</span>{/if}
-              </div>
-            </details>
-          {/each}
-        </div>
-      </details>
+    {#if isBotMsg || message.status !== 'done'}
+      <AgentRun {message} {workspace} />
     {/if}
 
     {#each promptBlocks as prompt (prompt.id)}
@@ -376,6 +333,10 @@
             <Check size={13} />
             <span>已回复：<strong>{prompt.resolved_label ?? prompt.resolved_value}</strong>{#if prompt.resolved_by} · {prompt.resolved_by}{/if}</span>
           </div>
+        {:else if message.status !== 'streaming'}
+          <span class="muted">任务已结束</span>
+        {:else if (prompt.responder_id && prompt.responder_id !== workspace.user?.id) || !workspace.hasPerm('send_messages') || !workspace.hasPerm('trigger_bots')}
+          <span class="muted">等待任务发起人回复</span>
         {:else}
           <div class="prompt-options">
             {#each prompt.options as opt (opt.value + opt.label)}
@@ -384,13 +345,13 @@
                 class:primary={opt.style === 'primary'}
                 class:danger={opt.style === 'danger'}
                 class:quiet={!opt.style || opt.style === 'default'}
-                disabled={busy || message.status !== 'streaming'}
+                disabled={busy}
                 onclick={() => void answerPrompt(prompt.id, opt.value, opt.label)}>
                 {opt.label}
               </button>
             {/each}
           </div>
-          {#if prompt.allow_custom && message.status === 'streaming'}
+          {#if prompt.allow_custom}
             <form class="prompt-custom-row" onsubmit={(e) => { e.preventDefault(); void answerPrompt(prompt.id, customReplies[prompt.id] ?? '') }}>
               <input value={customReplies[prompt.id] ?? ''}
                 oninput={(e) => { customReplies = { ...customReplies, [prompt.id]: e.currentTarget.value } }}
@@ -533,40 +494,6 @@
       </div>
     {/if}
 
-    {#if message.status === 'queued'}
-      <div class="stream-state queued-state" role="status">
-        <Clock size={12} />
-        <span>设备离线，已加入待执行队列（上线后自动运行）</span>
-        <button class="button quiet stop-button" type="button" disabled={busy}
-          onclick={() => action(() => workspace.abort(message.id))}><X size={11} /> 取消排队</button>
-      </div>
-    {:else if message.status === 'streaming'}
-      <div class="stream-state">
-        <span class="stream-caret"></span>
-        <span>正在生成</span>
-        <button class="button quiet stop-button" type="button" disabled={busy}
-          onclick={() => action(() => workspace.abort(message.id))}><Square size={11} /> 停止生成</button>
-      </div>
-    {:else if message.status === 'aborted'}
-      <div class="message-status">
-        <span>生成已停止{message.error_message ? ` · ${message.error_message}` : ''}</span>
-        {#if isBotMsg && !author.disabled}
-          <button class="button quiet" type="button" disabled={busy} onclick={() => action(() => workspace.regenerate(message.id))}>
-            <RotateCcw size={12} /> 重新生成
-          </button>
-        {/if}
-      </div>
-    {:else if message.status === 'error'}
-      <div class="message-status danger" role="status">
-        <span>生成失败{message.error_message ? ` · ${message.error_message}` : ''}</span>
-        {#if isBotMsg && !author.disabled}
-          <button class="button quiet" type="button" disabled={busy} onclick={() => action(() => workspace.regenerate(message.id))}>
-            <RotateCcw size={12} /> 重试
-          </button>
-        {/if}
-      </div>
-    {/if}
-
     {#if message.reactions.length}
       <div class="reaction-row">
         {#each message.reactions as item (item.emoji)}
@@ -626,8 +553,11 @@
       <button class="icon-button" type="button" title="添加回应" aria-label="添加回应" onclick={() => { emojiOpen = !emojiOpen }}>
         <SmilePlus size={14} />
       </button>
+      {#if message.content}
+        <button class="icon-button" type="button" title="复制文本" aria-label="复制文本" onclick={copyMessage}><Copy size={14} /></button>
+      {/if}
       {#if canThread}
-        <button class="icon-button" type="button" title="回复进 Thread" aria-label="回复进 Thread"
+        <button class="icon-button" type="button" title="在讨论串中回复" aria-label="在讨论串中回复"
           onclick={() => workspace.openThread(message.id)}><CornerUpLeft size={14} /></button>
       {/if}
       <button class="icon-button" type="button" title="引用回复" aria-label="引用回复" onclick={() => quote(message)}>

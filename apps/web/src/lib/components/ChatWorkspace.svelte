@@ -2,12 +2,13 @@
   import { onMount, tick } from 'svelte'
   import {
     Activity, ArrowLeft, AtSign, Bell, BellOff, Bookmark, BookOpen, ChevronDown, Code2, FolderOpen, GitBranch, Inbox, Layers,
-    LayoutGrid, List, Menu as MenuIcon, MessageSquare, MessageSquarePlus, MoreHorizontal,
+    LayoutGrid, List, Maximize2, Minimize2, Menu as MenuIcon, MessageSquare, MessageSquarePlus, MoreHorizontal, PanelLeft,
     Pin, Plus, RotateCcw, Search, Settings2, Star, Terminal as TerminalIcon, UsersRound, X,
   } from 'lucide-svelte'
   import type { Attachment, NotifyLevel, Workspace as FolderGroup } from '@chiorim/shared'
-  import { copyText, errorText } from '$lib/api'
-  import { shortPath } from '$lib/format'
+  import { errorText } from '$lib/api'
+  import ProjectBar from './ProjectBar.svelte'
+  import WorkbenchResize from './WorkbenchResize.svelte'
   import { PRESENCE_META } from '$lib/presets'
   import { isEditingTarget, matchesShortcut, shortcuts } from '$lib/shortcuts'
   import { scopeKey } from '$lib/stores/workspace.svelte'
@@ -24,10 +25,11 @@
   import RightDrawerContent from './RightDrawerContent.svelte'
   import UserPopover from './UserPopover.svelte'
   import {
-    idlePrefetch, loadForwardModal, loadImageLightbox, loadPollModal, loadSearchModal,
+    idlePrefetch, loadDeviceCenter, loadForwardModal, loadImageLightbox, loadPollModal, loadSearchModal,
     loadQuickSwitcher, loadSettingsCenter, loadShortcutsHelp, warmIdle,
   } from '$lib/lazy'
   import Dialog from './Dialog.svelte'
+  import LazyOverlay from './LazyOverlay.svelte'
   import Menu from './Menu.svelte'
   import type { MenuItem } from './Menu.svelte'
   import Channels from '$lib/dialogs/Channels.svelte'
@@ -57,10 +59,15 @@
   let { workspace }: { workspace: Workspace } = $props()
   let modal = $state<Modal | null>(null)
   let memberId = $state('')
+  let deviceCenter = $state<string | null>(null)
+  let newProjectHost = $state('')
   let targetFolderId = $state('')
   let editingFolder = $state<FolderGroup | null>(null)
   let previewFile = $state<Attachment | null>(null)
   let drawer = $state(false)
+  let drawerTrigger = $state<HTMLButtonElement>()
+  let compact = $state(false)
+  let composer = $state<Composer>()
   let shell = $state<HTMLDivElement>()
   let lastThreadReply: { channelId: string; threadId: string } | undefined
   let narrow = $state(false)
@@ -75,14 +82,19 @@
   let pinBannerIdx = $state(0)
   let actionError = $state('')
   let actionBusy = $state(false)
-  // 懒加载失败后的重试计数：递增会让对应 {#await} 重新求值。
-  let lazyRetry = $state(0)
 
   onMount(() => {
     warmIdle(idlePrefetch)
-    const onSettingsHash = () => { void workspace.readSettingsHash() }
+    const onSettingsHash = () => { void workspace.settings.readHash() }
     const media = window.matchMedia('(max-width: 900px)')
-    const syncWidth = () => { narrow = media.matches }
+    const phone = window.matchMedia('(max-width: 680px)')
+    const closeDrawer = () => { drawer = false }
+    phone.addEventListener('change', closeDrawer)
+    const syncWidth = (event?: MediaQueryListEvent) => {
+      narrow = media.matches
+      if (!narrow) drawer = false
+      else workspace.rightMobileOpen = Boolean(event && workspace.rightOpen)
+    }
     syncWidth()
     onSettingsHash()
     media.addEventListener('change', syncWidth)
@@ -90,6 +102,7 @@
     window.addEventListener('keydown', onWorkspaceKey)
     return () => {
       media.removeEventListener('change', syncWidth)
+      phone.removeEventListener('change', closeDrawer)
       window.removeEventListener('hashchange', onSettingsHash)
       window.removeEventListener('keydown', onWorkspaceKey)
     }
@@ -98,9 +111,13 @@
   const channel = $derived(workspace.active)
   const canManage = $derived(Boolean(workspace.user?.is_admin || workspace.user?.id === channel?.created_by || workspace.hasPerm('manage_channel', channel)))
   const peer = $derived(channel?.dm_peer ? workspace.allMembers.find(member => member.id === channel?.dm_peer?.id) ?? channel.dm_peer : null)
-  const channelTitle = $derived(channel?.type === 'dm' ? peer?.display_name ?? '私聊' : channel?.name ?? '')
+  const channelTitle = $derived(channel?.type === 'dm' ? peer?.display_name ?? channel.name ?? '私聊' : channel?.name ?? '')
   const thread = $derived(workspace.threadId)
   const showingSpecialRight = $derived(workspace.rightOpen && workspace.rightMode !== 'members')
+  const sourcePanel = $derived(workspace.rightMode === 'code' || workspace.rightMode === 'git')
+  const openRight = $derived(narrow ? workspace.rightMobileOpen : workspace.rightOpen)
+  const wideWorkbench = $derived(openRight && sourcePanel && workspace.workbench.wide && !narrow)
+  const sidebarHidden = $derived(compact || wideWorkbench)
   const showingWorkbench = $derived(
     workspace.rightOpen && (workspace.rightMode === 'code' || workspace.rightMode === 'git' || workspace.rightMode === 'terminal' || workspace.rightMode === 'artifacts'),
   )
@@ -111,7 +128,6 @@
     workspace.recalledDraft && channel && workspace.recalledDraft.channelId === channel.id && Date.now() - workspace.recalledDraft.at < 120_000
       ? workspace.recalledDraft : null,
   )
-  const openRight = $derived(narrow ? workspace.rightMobileOpen : workspace.rightOpen)
   const selectedMember = $derived(workspace.allMembers.find(member => member.id === memberId))
   const dmCandidates = $derived(workspace.members.filter(member => {
     if (member.id === workspace.user?.id) return false
@@ -121,7 +137,6 @@
 
   const rightPanel = $derived(panels.find(panel => panel.id === workspace.rightMode) ?? panels[0])
   const panelItems = $derived(panels.filter(panel => workspace.canOpenRightPanel(panel.id)).map(panelItem))
-  const workbenchItems = $derived(panelItems.filter(item => item.id === 'code' || item.id === 'git' || item.id === 'terminal'))
   const notifyOption = $derived(notifyOptions.find(item => item.id === (channel?.notify_level ?? (channel?.muted ? 'mute' : 'all'))) ?? notifyOptions[0])
   const moreItems = $derived.by((): MenuItem[] => {
     if (!channel) return []
@@ -183,12 +198,12 @@
     if (workspace.lightbox) { workspace.lightbox = null; return }
     if (workspace.quickSwitchOpen) { workspace.quickSwitchOpen = false; return }
     if (workspace.shortcutsOpen) { workspace.shortcutsOpen = false; return }
-    if (workspace.settingsTab) { void workspace.closeSettings(); return }
+    if (workspace.settings.tab) { void workspace.settings.close(); return }
     if (workspace.searchOpen) { workspace.searchOpen = false; return }
     if (workspace.forwardIds) { workspace.forwardIds = null; return }
     if (workspace.pollModalOpen) { workspace.pollModalOpen = false; return }
     if (workspace.closeFloatingLayer()) return
-    if (drawer) { drawer = false; return }
+    if (drawer) { drawer = false; void tick().then(() => drawerTrigger?.focus()); return }
     if (openRight) {
       if (channel && thread && workspace.replyingTo[scopeKey(channel.id, thread)]) lastThreadReply = { channelId: channel.id, threadId: thread }
       closeRight()
@@ -228,7 +243,15 @@
       switchChannel(event.key === shortcuts.previous.key ? -1 : 1, event.shiftKey)
     }
   }
-  function closeModal() { modal = null; previewFile = null; editingFolder = null; targetFolderId = ''; actionError = '' }
+  function openDevices(id = '') {
+    drawer = false
+    deviceCenter = id
+  }
+  function addRemoteProject(id: string) {
+    newProjectHost = id
+    openModal('new-folder')
+  }
+  function closeModal() { modal = null; newProjectHost = ''; previewFile = null; editingFolder = null; targetFolderId = ''; actionError = '' }
   function openMember(id: string) { memberId = id; openModal('member') }
   function openNewChannel(folderId?: string) {
     targetFolderId = folderId ?? channel?.workspace_id ?? workspace.workspaces[0]?.id ?? ''
@@ -239,6 +262,11 @@
     openModal('edit-folder')
   }
   function preview(file: Attachment) { previewFile = file; openModal('attachment') }
+
+  function focusDraft() {
+    if (narrow) workspace.closeRightPanel()
+    void tick().then(() => composer?.startChat())
+  }
 
   function openChannelSettings() {
     if (!channel) return
@@ -300,13 +328,14 @@
   function restoreRecalled() {
     if (!recallBanner) return
     const key = recallBanner.threadId ? `${recallBanner.channelId}/${recallBanner.threadId}` : recallBanner.channelId
-    workspace.saveDraft(key, { text: recallBanner.text, attachments: [] })
+    workspace.drafts.set(key, { text: recallBanner.text, attachments: [] })
     workspace.recalledDraft = null
   }
 </script>
 
-<div class="discord-shell" bind:this={shell} class:right-hidden={!workspace.rightOpen} class:has-thread={showingSpecialRight} class:has-workbench={showingWorkbench}>
-  <Sidebar {workspace} open={drawer} blocked={narrow && openRight} close={() => { drawer = false }}
+<div class="discord-shell" class:compact={sidebarHidden} bind:this={shell} class:right-hidden={!workspace.rightOpen} class:has-thread={showingSpecialRight} class:has-workbench={showingWorkbench}
+  class:wide-workbench={wideWorkbench}>
+  <Sidebar {workspace} {openDevices} open={drawer} blocked={narrow && openRight} close={() => { drawer = false }}
     openNewFolder={() => openModal('new-folder')}
     {openEditFolder}
     {openNewChannel}
@@ -317,9 +346,17 @@
     <button class="drawer-shade left-shade" type="button" aria-label="收起侧栏" title="收起侧栏" onclick={() => { drawer = false }}></button>
   {/if}
 
-  <main class="chat-main" inert={narrow && openRight}>
+  <main class="chat-main" inert={narrow && (openRight || drawer)}>
     <header class="chat-header">
-      <button class="icon-button mobile-only" type="button" aria-label="打开频道列表" title="打开频道列表" onclick={() => { drawer = true }}>
+      <button class="icon-button sidebar-toggle" type="button" aria-label={sidebarHidden ? '展开侧栏' : '折叠侧栏'}
+        aria-expanded={!sidebarHidden} title={sidebarHidden ? '展开侧栏' : '折叠侧栏'} onclick={() => {
+          compact = !sidebarHidden
+          if (wideWorkbench) workspace.workbench.wide = false
+        }}>
+        <PanelLeft size={18} />
+      </button>
+      <button bind:this={drawerTrigger} class="icon-button mobile-only" type="button" aria-label="打开频道列表" aria-expanded={drawer}
+        title="打开频道列表" onclick={() => { drawer = true; void tick().then(() => shell?.querySelector<HTMLButtonElement>('.quick-jump')?.focus()) }}>
         <MenuIcon size={20} />
       </button>
 
@@ -333,16 +370,12 @@
 
         <div class="channel-title">
           <h1>
-            <span>{channelTitle}</span>
+            <button type="button" class="channel-switch" aria-label={'切换频道，当前为 ' + channelTitle}
+              title="切换频道" onclick={() => { workspace.quickSwitchOpen = true }}>
+              <span>{channelTitle}</span><ChevronDown size={14} />
+            </button>
             {#if peer?.kind === 'bot'}<span class="bot-tag">BOT</span>{/if}
           </h1>
-          {#if channel.effective_work_dir}
-            <button type="button" class="header-dir-pill" title={`Agent 执行目录：${channel.effective_work_dir}（点击复制）`}
-              onclick={() => void copyText(channel.effective_work_dir!).then(() => workspace.toast('已复制目录路径', 'success'))}>
-              <FolderOpen size={12} />
-              <span>{shortPath(channel.effective_work_dir)}</span>
-            </button>
-          {/if}
           {#if channel.topic}
             <p title={channel.topic}>{channel.topic}</p>
           {:else if peer}
@@ -351,19 +384,6 @@
         </div>
 
         <div class="header-actions">
-          {#if workbenchItems.length}
-            <Menu items={workbenchItems} label="工作台">
-              {#snippet trigger(props)}
-                <button type="button" {...props} class="icon-button workbench-trigger" title="工作台" aria-label="工作台"
-                  class:active-icon={workbenchItems.some(item => item.active)}>
-                  <Code2 size={16} />
-                  <span>工作台</span>
-                  <ChevronDown size={12} />
-                </button>
-              {/snippet}
-            </Menu>
-          {/if}
-
           {#if channel.type === 'board'}
             <button type="button" class="icon-button" class:active-icon={boardCardMode}
               title={boardCardMode ? '切换为聊天流' : '切换为卡片墙'}
@@ -405,6 +425,9 @@
     </header>
 
     <ConnectionBanner {workspace} />
+    {#if channel?.effective_work_dir}
+      <ProjectBar {workspace} {openDevices} path={channel.effective_work_dir} toggle={toggleRightMode} {openRight} />
+    {/if}
 
     {#if currentPinBanner && channel}
       <div class="pinned-banner">
@@ -450,9 +473,10 @@
         {#if channel.type === 'board' && boardCardMode}
           <BoardView {workspace} {channel} {preview} />
         {:else}
-          <MessageFeed {workspace} {channel} {preview} />
+          <MessageFeed {workspace} {channel} {preview} startChat={(username) => void composer?.startChat(username)}
+            addProject={() => openModal('new-folder')} />
         {/if}
-        <Composer {workspace} channel={channel.id}
+        <Composer bind:this={composer} {workspace} channel={channel.id}
           placeholder={channel.type === 'board' ? '写一条留言…' : channel.type === 'dm' ? `消息 @${peer?.username ?? ''}` : `发送消息到 #${channelTitle}`}
           {preview} />
       {/key}
@@ -469,6 +493,11 @@
 
   {#if channel && openRight}
     <aside class="right-panel" class:desktop-visible={workspace.rightOpen} class:mobile-visible={workspace.rightMobileOpen} aria-label={rightPanel.label}>
+      {#if !narrow && showingWorkbench && shell && workspace.user}
+        {#key workspace.user.id + ':' + wideWorkbench}
+          <WorkbenchResize {shell} account={workspace.user.id} wide={wideWorkbench} />
+        {/key}
+      {/if}
       <header class="panel-header">
         <div>
           <button bind:this={mobileRightBack} class="icon-button right-panel-back" type="button" aria-label="返回频道" title="返回频道" onclick={closeRight}>
@@ -479,6 +508,20 @@
           {#if workspace.rightMode === 'members'}<span class="panel-count">{channel.member_count}</span>{/if}
         </div>
         <div>
+          {#if sourcePanel}
+            {@const code = workspace.rightMode === 'code'}
+            <button class="icon-button" type="button" title={code ? '查看 Git 改动' : '查看代码'} aria-label={code ? '查看 Git 改动' : '查看代码'}
+              onclick={() => openPanel(code ? 'git' : 'code')}>
+              {#if code}<GitBranch size={15} />{:else}<Code2 size={15} />{/if}
+            </button>
+            {#if !narrow}
+              {@const wide = workspace.workbench.wide}
+              <button type="button" class="icon-button" title={wide ? '恢复工作台宽度' : '加宽工作台'} aria-label={wide ? '恢复工作台宽度' : '加宽工作台'}
+                onclick={() => { workspace.workbench.wide = !wide }}>
+                {#if wide}<Minimize2 size={15} />{:else}<Maximize2 size={15} />{/if}
+              </button>
+            {/if}
+          {/if}
           <Menu items={panelItems} label="切换右栏面板">
             {#snippet trigger(props)}
               <button type="button" {...props} class="icon-button" aria-label="切换右栏面板" title="切换右栏面板">
@@ -498,92 +541,57 @@
       {:else if workspace.rightMode === 'members'}
         <MemberList members={workspace.roomMembers} open={openMember} />
       {:else}
-        {#key channel.id}<RightDrawerContent {workspace} {channel} {canManage} {preview} />{/key}
+        {#key workspace.workbenchKey}<RightDrawerContent {workspace} {channel} {canManage} {preview} onDraft={focusDraft} />{/key}
       {/if}
     </aside>
   {/if}
 </div>
 
-{#if workspace.settingsTab}
-  {#await loadSettingsCenter(lazyRetry)}
-    <div class="lazy-overlay"><div class="lazy-card settings-size"><span class="spinner"></span> 正在加载设置中心…</div></div>
-  {:then m}
-    {@const LazySettings = m.default}
-    <LazySettings {workspace} />
-  {:catch}
-    <div class="lazy-overlay"><div class="lazy-card modal-size">
-      <span>设置中心加载失败</span>
-      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
-      <button type="button" class="button quiet compact" onclick={() => void workspace.closeSettings()}>关闭</button>
-    </div></div>
-  {/await}
+{#if deviceCenter !== null}
+  {@const initialId = deviceCenter}
+  <LazyOverlay title="远程设备" load={loadDeviceCenter} close={() => { deviceCenter = null }}>
+    {#snippet children(View, close)}
+      <View {workspace} {initialId} {close} addProject={addRemoteProject} editProject={openEditFolder} newChannel={openNewChannel} />
+    {/snippet}
+  </LazyOverlay>
+{/if}
+
+{#if workspace.settings.tab}
+  <LazyOverlay title="设置中心" size="settings" load={loadSettingsCenter} close={() => void workspace.settings.close()}>
+    {#snippet children(View)}<View {workspace} />{/snippet}
+  </LazyOverlay>
 {/if}
 
 {#if workspace.searchOpen}
-  {#await loadSearchModal(lazyRetry)}
-    <div class="lazy-overlay"><div class="lazy-card search-size"><span class="spinner"></span> 正在加载搜索…</div></div>
-  {:then m}
-    {@const LazySearch = m.default}
-    <LazySearch {workspace} close={() => { workspace.searchOpen = false }} />
-  {:catch}
-    <div class="lazy-overlay"><div class="lazy-card modal-size">
-      <span>搜索加载失败</span>
-      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
-      <button type="button" class="button quiet compact" onclick={() => { workspace.searchOpen = false }}>关闭</button>
-    </div></div>
-  {/await}
+  <LazyOverlay title="搜索" size="search" load={loadSearchModal} close={() => { workspace.searchOpen = false }}>
+    {#snippet children(View, close)}<View {workspace} {close} />{/snippet}
+  </LazyOverlay>
 {/if}
 
 {#if workspace.quickSwitchOpen}
-  {#await loadQuickSwitcher(lazyRetry)}
-    <div class="lazy-overlay"><div class="lazy-card modal-size" role="status">正在加载快速切换…</div></div>
-  {:then m}
-    {@const QuickSwitcher = m.default}
-    <QuickSwitcher {workspace} close={() => { workspace.quickSwitchOpen = false }} />
-  {:catch}
-    <div class="lazy-overlay"><div class="lazy-card modal-size">
-      <span>快速切换加载失败</span>
-      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
-      <button type="button" class="button quiet compact" onclick={() => { workspace.quickSwitchOpen = false }}>关闭</button>
-    </div></div>
-  {/await}
+  <LazyOverlay title="快速切换" load={loadQuickSwitcher} close={() => { workspace.quickSwitchOpen = false }}>
+    {#snippet children(View, close)}<View {workspace} {close} />{/snippet}
+  </LazyOverlay>
 {/if}
 
 {#if workspace.shortcutsOpen}
-  {#await loadShortcutsHelp(lazyRetry)}
-    <div class="lazy-overlay"><div class="lazy-card modal-size" role="status">正在加载快捷键…</div></div>
-  {:then m}
-    {@const ShortcutsHelp = m.default}
-    <ShortcutsHelp close={() => { workspace.shortcutsOpen = false }} />
-  {:catch}
-    <div class="lazy-overlay"><div class="lazy-card modal-size">
-      <span>快捷键加载失败</span>
-      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
-      <button type="button" class="button quiet compact" onclick={() => { workspace.shortcutsOpen = false }}>关闭</button>
-    </div></div>
-  {/await}
+  <LazyOverlay title="快捷键" load={loadShortcutsHelp} close={() => { workspace.shortcutsOpen = false }}>
+    {#snippet children(View, close)}<View {close} />{/snippet}
+  </LazyOverlay>
 {/if}
 
 {#if workspace.forwardIds?.length}
-  {#await loadForwardModal(lazyRetry)}
-    <div class="lazy-overlay"><div class="lazy-card modal-size"><span class="spinner"></span> 正在加载转发…</div></div>
-  {:then m}
-    {@const LazyForward = m.default}
-    <LazyForward {workspace} messageIds={workspace.forwardIds} close={() => { workspace.forwardIds = null }} />
-  {:catch}
-    <div class="lazy-overlay"><div class="lazy-card modal-size">
-      <span>转发面板加载失败</span>
-      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
-      <button type="button" class="button quiet compact" onclick={() => { workspace.forwardIds = null }}>关闭</button>
-    </div></div>
-  {/await}
+  {@const messageIds = workspace.forwardIds}
+  <LazyOverlay title="转发面板" load={loadForwardModal} close={() => { workspace.forwardIds = null }}>
+    {#snippet children(View, close)}<View {workspace} {messageIds} {close} />{/snippet}
+  </LazyOverlay>
 {/if}
 
 {#if modal}
   {#key modal}
     <Dialog
       title={modal === 'attachment' ? (previewFile?.name ?? '图片预览')
-        : modal === 'new-folder' ? '添加文件夹分组'
+        : modal === 'new-folder' ? '添加项目'
         : modal === 'edit-folder' ? `文件夹设置 · ${editingFolder?.name ?? ''}`
         : modal === 'new-channel' ? '新建频道'
         : modal === 'channel-settings' ? `频道设置 · #${channel?.name ?? ''}`
@@ -593,7 +601,7 @@
       close={closeModal}
       wide={['channel-settings', 'attachment', 'new-folder', 'edit-folder'].includes(modal)}>
       {#if modal === 'new-folder'}
-        <WorkspaceEditor {workspace} close={closeModal} />
+        <WorkspaceEditor {workspace} deviceId={newProjectHost} close={closeModal} />
       {:else if modal === 'edit-folder' && editingFolder}
         <WorkspaceEditor {workspace} initial={editingFolder} close={closeModal} />
       {:else if modal === 'new-channel'}
@@ -695,33 +703,16 @@
 {/if}
 
 {#if workspace.lightbox}
-  {#await loadImageLightbox(lazyRetry)}
-    <div class="lazy-overlay"><div class="lazy-card modal-size"><span class="spinner"></span> 正在加载预览…</div></div>
-  {:then m}
-    {@const LazyLightbox = m.default}
-    <LazyLightbox images={workspace.lightbox.images} index={workspace.lightbox.index} onClose={() => { workspace.lightbox = null }} />
-  {:catch}
-    <div class="lazy-overlay"><div class="lazy-card modal-size">
-      <span>图片预览加载失败</span>
-      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
-      <button type="button" class="button quiet compact" onclick={() => { workspace.lightbox = null }}>关闭</button>
-    </div></div>
-  {/await}
+  {@const { images, index } = workspace.lightbox}
+  <LazyOverlay title="图片预览" load={loadImageLightbox} close={() => { workspace.lightbox = null }}>
+    {#snippet children(View, close)}<View {images} {index} onClose={close} />{/snippet}
+  </LazyOverlay>
 {/if}
 
 <UserPopover {workspace} />
 
 {#if workspace.pollModalOpen && channel}
-  {#await loadPollModal(lazyRetry)}
-    <div class="lazy-overlay"><div class="lazy-card modal-size"><span class="spinner"></span> 正在加载投票…</div></div>
-  {:then m}
-    {@const LazyPoll = m.default}
-    <LazyPoll {workspace} channelId={channel.id} threadRootId={workspace.threadId} close={() => { workspace.pollModalOpen = false }} />
-  {:catch}
-    <div class="lazy-overlay"><div class="lazy-card modal-size">
-      <span>投票面板加载失败</span>
-      <button type="button" class="button quiet compact" onclick={() => { lazyRetry += 1 }}>重试</button>
-      <button type="button" class="button quiet compact" onclick={() => { workspace.pollModalOpen = false }}>关闭</button>
-    </div></div>
-  {/await}
+  <LazyOverlay title="投票面板" load={loadPollModal} close={() => { workspace.pollModalOpen = false }}>
+    {#snippet children(View, close)}<View {workspace} channelId={channel.id} threadRootId={workspace.threadId} {close} />{/snippet}
+  </LazyOverlay>
 {/if}

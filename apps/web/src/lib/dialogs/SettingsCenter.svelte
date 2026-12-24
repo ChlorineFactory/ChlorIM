@@ -11,6 +11,7 @@
   let { workspace }: { workspace: Workspace } = $props()
   let dialog: HTMLDialogElement
   let searchInput: HTMLInputElement
+  let pane: HTMLDivElement
   let pageClose: HTMLButtonElement
   let navClose: HTMLButtonElement
   let compact = $state(false)
@@ -19,11 +20,11 @@
   let currentResult = $state(0)
   let lazyRetry = $state(0)
 
-  const active = $derived(workspace.settingsTab ?? 'profile')
+  const active = $derived(workspace.settings.tab ?? 'profile')
   const isAdmin = $derived(workspace.user?.is_admin ?? false)
   const visible = $derived(SETTINGS.filter(item => isAdmin || !item.adminOnly))
   const entry = $derived(visible.find(item => item.id === active) ?? visible[0])
-  const showContent = $derived(!compact || workspace.settingsShowContent)
+  const showContent = $derived(!compact || workspace.settings.showContent)
   const normalizedQuery = $derived(query.trim().toLowerCase())
   const groups = $derived(SETTINGS_GROUPS.filter(group => isAdmin || !group.adminOnly).map(group => ({
     ...group,
@@ -34,7 +35,11 @@
 
   onMount(() => {
     const media = window.matchMedia('(max-width: 720px)')
-    const onResize = () => { compact = media.matches }
+    const onResize = (event?: MediaQueryListEvent) => {
+      // Keep the active form mounted when going from two columns to one.
+      if (event?.matches) workspace.settings.showContent = true
+      compact = media.matches
+    }
     onResize()
     media.addEventListener('change', onResize)
     void tick().then(() => {
@@ -50,11 +55,22 @@
   })
 
   $effect(() => {
-    if (entry.id !== active) void workspace.openSettings('profile')
+    if (entry.id !== active) void workspace.settings.open('profile')
+    else pane.scrollTop = 0
+  })
+
+  $effect(() => {
+    if (!workspace.settings.dirty) return
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
   })
 
   async function pick(tab: SettingsTab) {
-    if (await workspace.openSettings(tab) && compact) {
+    if (await workspace.settings.open(tab) && compact) {
       query = ''
       currentResult = 0
       await tick()
@@ -63,19 +79,21 @@
   }
 
   async function back() {
-    if (!await workspace.canLeaveSettings()) return
-    workspace.settingsShowContent = false
+    if (!await workspace.settings.canLeave()) return
+    workspace.settings.showContent = false
     await tick()
     dialog.querySelector<HTMLElement>('[aria-current="page"]')?.focus()
   }
 
   function cancel(event: Event) {
     event.preventDefault()
-    if (query) {
+    if (compact && showContent) {
+      void back()
+    } else if (query) {
       query = ''
       currentResult = 0
     } else {
-      void workspace.closeSettings()
+      void workspace.settings.close()
     }
   }
 
@@ -103,7 +121,7 @@
   }
 
   async function logout() {
-    if (!await workspace.canLeaveSettings()) return
+    if (!await workspace.settings.canLeave()) return
     const ok = await workspace.confirm({
       title: '退出登录',
       description: '确定要退出当前账号吗？',
@@ -131,10 +149,10 @@
           <p class="muted">{entry.description}</p>
         </div>
         <button bind:this={pageClose} type="button" class="icon-button" aria-label="关闭设置中心" title="关闭设置中心"
-          onclick={() => void workspace.closeSettings()}><X size={19} /></button>
+          onclick={() => void workspace.settings.close()}><X size={19} /></button>
       </header>
 
-      <div class="settings-pane">
+      <div class="settings-pane" bind:this={pane}>
         {#if showContent && entry.id === active && workspace.user}
           {#key active}
             {#await loadSettingsPanel(active, lazyRetry)}
@@ -157,11 +175,11 @@
       <div class="settings-nav-heading">
         <h2>设置</h2>
         <button bind:this={navClose} type="button" class="icon-button" title="关闭设置中心" aria-label="关闭设置中心"
-          onclick={() => void workspace.closeSettings()}><X size={19} /></button>
+          onclick={() => void workspace.settings.close()}><X size={19} /></button>
       </div>
       <label class="search-field settings-search">
         <Search size={15} />
-        <input bind:this={searchInput} bind:value={query} oninput={() => { currentResult = 0 }} aria-label="搜索设置" placeholder="搜索设置" />
+        <input type="search" bind:this={searchInput} bind:value={query} oninput={() => { currentResult = 0 }} aria-label="搜索设置" placeholder="搜索设置" />
       </label>
 
       {#each groups as group (group.id)}
@@ -170,12 +188,15 @@
           {#each group.items as item (item.id)}
             <button type="button" class:active={active === item.id} class:search-selected={Boolean(normalizedQuery) && results[currentResult]?.id === item.id}
               aria-current={active === item.id ? 'page' : undefined} onclick={() => void pick(item.id)}>
-              <item.icon size={15} /> {item.label}
+              <item.icon size={16} />
+              <span>{item.label}{#if compact || normalizedQuery}<small>{item.description}</small>{/if}</span>
             </button>
           {/each}
         </div>
       {:else}
-        <p class="settings-no-match muted" role="status">没有匹配的设置</p>
+        <div class="settings-no-match muted" role="status">没有匹配的设置
+          <button class="button quiet compact" type="button" onclick={() => { query = ''; currentResult = 0; searchInput.focus() }}>清空搜索</button>
+        </div>
       {/each}
 
       <div class="settings-nav-foot">

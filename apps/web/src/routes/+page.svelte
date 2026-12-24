@@ -58,4 +58,4 @@
   </Dialog>
 {/if}
 
-{#if !workspace.settingsTab}<ToastStack {workspace} />{/if}
+{#if !workspace.settings.tab}<ToastStack {workspace} />{/if}

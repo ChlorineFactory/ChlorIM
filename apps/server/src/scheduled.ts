@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, isNull, lte } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, lte } from 'drizzle-orm'
 import { messageReminderCreateSchema, scheduledMessageCreateSchema } from '@chiorim/shared'
 import type { MessageReminder, ScheduledMessage } from '@chiorim/shared'
 import type { App, Services } from './app.js'
 import { channels, messageReminders, messages, scheduledMessages, users } from './db.js'
 import type { Database } from './db.js'
 import { body, fail } from './errors.js'
+import { requireAttachments } from './upload-access.js'
 import { publicUser } from './chat.js'
 import type { createChat } from './chat.js'
 import type { createEngine } from './engine.js'
@@ -40,7 +41,10 @@ export function createScheduledService(deps: {
       if (!claimed) continue
       try {
         const author = db.select().from(users).where(eq(users.id, item.author_id)).get()
-        if (!author || author.disabled) continue
+        if (!author || author.disabled) {
+          db.update(scheduledMessages).set({ status: 'cancelled' }).where(eq(scheduledMessages.id, item.id)).run()
+          continue
+        }
         const attachments = item.blocks_json
           .filter((b): b is Extract<typeof b, { type: 'attachment' }> => b.type === 'attachment')
           .map(({ type: _, ...att }) => att)
@@ -52,7 +56,8 @@ export function createScheduledService(deps: {
         engine.trigger(result.row)
         imBridge.onMessage(result.message)
       } catch {
-        // Channel might have been deleted, archived, or permissions revoked.
+        // Never retry an uncertain delivery. Do not report revoked sends as successful.
+        db.update(scheduledMessages).set({ status: 'cancelled' }).where(eq(scheduledMessages.id, item.id)).run()
       }
     }
 
@@ -74,7 +79,7 @@ export function createScheduledService(deps: {
       const excerpt = rem.note
         ? `⏰ 提醒：${rem.note} — ${msg.content.trim().slice(0, 120)}`
         : `⏰ 消息提醒：${msg.content.trim().slice(0, 160) || '[附件]'}`
-      inbox.addItem({
+      const delivered = inbox.addItem({
         userId: rem.user_id,
         kind: 'reminder',
         channelId: rem.channel_id,
@@ -83,7 +88,7 @@ export function createScheduledService(deps: {
         excerpt,
         allowSelf: true,
       })
-      void push.notifyUsers([rem.user_id], {
+      if (delivered) void push.notifyUsers([rem.user_id], {
         title: '⏰ 消息提醒',
         body: excerpt,
         url: `/?channel=${encodeURIComponent(rem.channel_id)}&message=${encodeURIComponent(rem.message_id)}`,
@@ -121,6 +126,7 @@ export function registerScheduled(app: App, { db, chat, permissions, scheduled }
       .innerJoin(channels, eq(channels.id, scheduledMessages.channel_id))
       .where(and(
         eq(scheduledMessages.author_id, userId),
+        inArray(scheduledMessages.channel_id, chat.visible(userId).map(room => room.id)),
         eq(scheduledMessages.status, 'pending'),
         channelId ? eq(scheduledMessages.channel_id, channelId) : undefined,
       ))
@@ -149,6 +155,7 @@ export function registerScheduled(app: App, { db, chat, permissions, scheduled }
     if (input.attachments?.length && !permissions.has(user.id, room, 'attach_files')) {
       fail(403, 'FORBIDDEN', 'Requires attach_files permission')
     }
+    requireAttachments(db, user.id, input.attachments)
     if (input.send_at <= Date.now() - 1000) fail(400, 'INVALID_TIME', 'Scheduled time must be in the future')
     if (input.thread_root_id) chat.root(room.id, input.thread_root_id)
 
@@ -204,7 +211,8 @@ export function registerScheduled(app: App, { db, chat, permissions, scheduled }
     }).from(messageReminders)
       .innerJoin(channels, eq(channels.id, messageReminders.channel_id))
       .innerJoin(messages, eq(messages.id, messageReminders.message_id))
-      .where(and(eq(messageReminders.user_id, userId), isNull(messageReminders.fired_at)))
+      .where(and(eq(messageReminders.user_id, userId), isNull(messageReminders.fired_at),
+        inArray(messageReminders.channel_id, chat.visible(userId).map(room => room.id))))
       .orderBy(asc(messageReminders.remind_at))
       .all()
     const list: MessageReminder[] = rows.map(({ row, channel_name, channel_type, msg_content }) => ({

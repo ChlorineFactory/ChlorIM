@@ -1,20 +1,18 @@
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { deltaSchema, readSse } from '@chiorim/shared'
-import type { Delta, RunStart, ToolCall } from '@chiorim/shared'
+import type { Delta, LocalDriverName, RunStart } from '@chiorim/shared'
 import type { AgentConfig } from './config.js'
-import { processJson } from './process.js'
+import { type OnSteerReady, childEnvironment, cliDrivers, conversationPrompt, processJson, withAugmentedPath } from '@chiorim/shared/cli'
 
-export interface AgentDriver {
-  run(request: RunStart, config: AgentConfig, signal: AbortSignal, emit: (delta: Delta) => void): Promise<string | undefined>
+export function driverEnv(config: AgentConfig) {
+  const env = childEnvironment(config.env)
+  return config.env.PATH === undefined ? withAugmentedPath(env) : env
 }
 
-const conversationPrompt = (request: RunStart) => JSON.stringify({
-  sender: request.sender,
-  channel_context: request.external_session_id ? undefined : request.channel_context,
-  recent_messages: request.external_session_id ? undefined : request.context.slice(0, -1),
-  message: request.prompt,
-})
+export interface AgentDriver {
+  run(request: RunStart, config: AgentConfig, signal: AbortSignal, emit: (delta: Delta) => void, onReady?: OnSteerReady): Promise<string | undefined>
+}
 
 const unified = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), delta: z.string() }),
@@ -28,7 +26,7 @@ const unified = z.discriminatedUnion('type', [
 async function runUnified(command: string, args: string[], request: RunStart, config: AgentConfig, signal: AbortSignal, emit: (delta: Delta) => void) {
   let done = false
   let session: string | undefined
-  for await (const value of processJson(command, args, config, signal, JSON.stringify(request) + '\n')) {
+  for await (const value of processJson(command, args, config.cwd, driverEnv(config), signal, JSON.stringify(request) + '\n')) {
     const parsed = unified.safeParse(value)
     if (!parsed.success || done) throw new Error('Invalid driver JSONL event')
     const { type, ...event } = parsed.data
@@ -87,15 +85,11 @@ const hermes: AgentDriver = {
   },
 }
 
-const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' ? value as Record<string, unknown> : {}
-const str = (value: unknown) => typeof value === 'string' ? value : undefined
-function toolEvent(emit: (delta: Delta) => void, tool: ToolCall) {
-  emit({ part: tool.status === 'running' ? 'tool_start' : 'tool_end', tool })
-}
-
-function sessionArgument(id: string) {
-  if (!/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}$/.test(id)) throw new Error('Invalid CLI session ID')
-  return id
+function native(driver: LocalDriverName): AgentDriver {
+  return {
+    run: (request, config, signal, emit, onReady) => cliDrivers[driver](request, config.cwd, driverEnv(config),
+      config.permission_mode, config.model ?? null, signal, emit, onReady),
+  }
 }
 
 const antigravity: AgentDriver = {
@@ -105,177 +99,15 @@ const antigravity: AgentDriver = {
       { ...request, model: request.model ?? config.model }, config, signal, emit)
     if (config.env.CHIOR_ANTIGRAVITY_BACKEND === 'python') return python()
 
-    const mode = { readonly: 'plan', default: 'accept-edits', auto: 'auto' }[config.permission_mode]
-    const args = ['--output-format', 'stream-json', '--input-format', 'stream-json', '--mode', mode]
-    if (request.model) args.push(`--model=${request.model}`)
-    else if (config.model) args.push('--model', config.model)
-    if (request.reasoning_effort) args.push('--effort', request.reasoning_effort)
-    if (request.external_session_id) args.push('--conversation', sessionArgument(request.external_session_id))
-    args.push('-p', '')
-    const input = JSON.stringify({ event: 'user', message: { content: conversationPrompt(request) } }) + '\n'
-    let session: string | undefined
-    let complete = false
-    let emittedText = false
-    const previousTools = new Map<string, ToolCall>()
     try {
-      for await (const event of processJson('agy', args, config, signal, input)) {
-        const name = event.event ?? event.type
-        const step = object(event.step_update ?? event.step)
-        const result = object(event.result)
-        session = str(result.conversation_id) || str(step.conversation_id) || str(event.conversation_id) || session
-        if (name === 'result') {
-          if (result.status !== 'SUCCESS' || result.error) throw new Error('Antigravity CLI reported a failed run')
-          if (!emittedText && typeof result.response === 'string' && result.response) emit({ part: 'text', delta: result.response })
-          complete = true
-          continue
-        }
-        if (name !== 'step_update') continue
-        const kind = str(step.step_type) ?? ''
-        const thinking = str(step.thinking_delta) ?? str(step.thought_delta) ?? str(step.reasoning_delta) ??
-          (/think|reason/i.test(kind) ? str(step.text_delta) : undefined)
-        if (thinking) emit({ part: 'thinking', delta: thinking })
-        if (kind === 'agent_response' && typeof step.text_delta === 'string' && step.text_delta) {
-          emit({ part: 'text', delta: step.text_delta })
-          emittedText = true
-        }
-        const info = object(step.tool_info ?? step.tool)
-        const key = str(info.id) ?? str(step.tool_id) ?? (typeof step.step_index === 'number' ? String(step.step_index) : undefined)
-        const previous = key ? previousTools.get(key) : undefined
-        const toolName = str(step.tool_name) ?? str(info.name) ?? previous?.name
-        if (!key || !toolName) continue
-        const state = String(step.state ?? '').toUpperCase()
-        const status = /ERROR|FAIL|CANCEL|DENI/.test(state) || info.error ? 'error' : state === 'DONE' ? 'done' : 'running'
-        const tool = { id: key, name: toolName, status, input: info.parameters ?? info.input ?? step.tool_input ?? previous?.input,
-          output: info.output ?? info.error ?? step.tool_output } satisfies ToolCall
-        previousTools.set(key, tool)
-        if (!previous || previous.status !== status || JSON.stringify(previous) !== JSON.stringify(tool)) toolEvent(emit, tool)
-      }
+      return await native('antigravity').run(request, config, signal, emit)
     } catch (error) {
       if (error instanceof Error && (error.cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return python()
       throw error
     }
-    if (!complete) throw new Error('Antigravity CLI exited without a result event')
-    return session
-  },
-}
-
-const claude: AgentDriver = {
-  async run(request, config, signal, emit) {
-    const permission = { readonly: 'plan', default: 'default', auto: 'acceptEdits' }[config.permission_mode]
-    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', permission]
-    if (request.model) args.push(`--model=${request.model}`)
-    else if (config.model) args.push('--model', config.model)
-    if (request.reasoning_effort) args.push('--effort', request.reasoning_effort)
-    if (request.external_session_id) args.push('--resume', sessionArgument(request.external_session_id))
-    let session: string | undefined
-    let result = false
-    let emittedText = false
-    let streamingMessage = false
-    const tools = new Map<string, ToolCall>()
-    for await (const entry of processJson('claude', args, config, signal, conversationPrompt(request))) {
-      session = str(entry.session_id) ?? session
-      switch (entry.type) {
-        case 'stream_event': {
-          const event = object(entry.event)
-          if (event.type === 'message_start') streamingMessage = false
-          if (event.type === 'content_block_delta') {
-            const delta = object(event.delta)
-            if (typeof delta.text === 'string') { emit({ part: 'text', delta: delta.text }); emittedText = true; streamingMessage = true }
-            if (typeof delta.thinking === 'string') { emit({ part: 'thinking', delta: delta.thinking }); streamingMessage = true }
-          }
-          if (event.type === 'content_block_start') {
-            const block = object(event.content_block)
-            if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string' && !tools.has(block.id)) {
-              const tool = { id: block.id, name: block.name, input: block.input, status: 'running' as const }
-              tools.set(tool.id, tool)
-              toolEvent(emit, tool)
-            }
-          }
-          break
-        }
-        case 'assistant': {
-          const content = object(entry.message).content
-          if (!Array.isArray(content)) break
-          for (const raw of content) {
-            const block = object(raw)
-            if (!streamingMessage && block.type === 'text' && typeof block.text === 'string') {
-              emit({ part: 'text', delta: block.text }); emittedText = true
-            }
-            if (!streamingMessage && block.type === 'thinking' && typeof block.thinking === 'string') {
-              emit({ part: 'thinking', delta: block.thinking })
-            }
-            if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
-              const tool = { id: block.id, name: block.name, input: block.input, status: 'running' as const }
-              if (!tools.has(tool.id)) toolEvent(emit, tool)
-              tools.set(tool.id, tool)
-            }
-          }
-          streamingMessage = false
-          break
-        }
-        case 'user': {
-          const content = object(entry.message).content
-          if (!Array.isArray(content)) break
-          for (const raw of content) {
-            const block = object(raw)
-            const tool = typeof block.tool_use_id === 'string' ? tools.get(block.tool_use_id) : undefined
-            if (tool && block.type === 'tool_result') {
-              toolEvent(emit, { ...tool, output: block.content, status: block.is_error ? 'error' : 'done' })
-              tools.delete(tool.id)
-            }
-          }
-          break
-        }
-        case 'result':
-          if (entry.is_error || entry.subtype !== 'success') throw new Error('Claude Code reported a failed run')
-          if (!emittedText && typeof entry.result === 'string') emit({ part: 'text', delta: entry.result })
-          result = true
-          break
-      }
-    }
-    if (!result) throw new Error('Claude Code exited without a result event')
-    return session
-  },
-}
-
-const codex: AgentDriver = {
-  async run(request, config, signal, emit) {
-    const sandbox = config.permission_mode === 'readonly' ? 'read-only' : 'workspace-write'
-    const approval = config.permission_mode === 'auto' ? 'never' : 'on-request'
-    const args = ['--ask-for-approval', approval, 'exec', '--sandbox', sandbox, '--skip-git-repo-check', '--json']
-    if (config.model && !request.model) args.push('-m', config.model)
-    if (request.external_session_id) args.push('resume', sessionArgument(request.external_session_id))
-    if (request.model) args.push(`--model=${request.model}`)
-    if (request.reasoning_effort) args.push('-c', `model_reasoning_effort="${request.reasoning_effort}"`)
-    args.push('-')
-    let session: string | undefined
-    let done = false
-    for await (const event of processJson('codex', args, config, signal, conversationPrompt(request))) {
-      if (event.type === 'thread.started') session = str(event.thread_id)
-      if (event.type === 'turn.failed') throw new Error('Codex reported a failed run')
-      if (event.type === 'turn.completed') done = true
-      if (event.type !== 'item.started' && event.type !== 'item.completed') continue
-      const item = object(event.item)
-      if (item.type === 'agent_message' || item.type === 'reasoning') {
-        if (event.type === 'item.completed' && typeof item.text === 'string') {
-          emit({ part: item.type === 'agent_message' ? 'text' : 'thinking', delta: item.text })
-        }
-        continue
-      }
-      if (typeof item.id !== 'string') continue
-      const toolType = str(item.type) ?? 'tool'
-      toolEvent(emit, {
-        id: item.id, name: str(item.tool) ?? toolType,
-        input: item.command ?? item.arguments ?? item.query ?? item.changes,
-        output: item.aggregated_output ?? item.result ?? item.error,
-        status: event.type === 'item.started' ? 'running' : item.status === 'failed' || item.error ? 'error' : 'done',
-      })
-    }
-    if (!done) throw new Error('Codex exited without a turn.completed event')
-    return session
   },
 }
 
 export const drivers: Record<AgentConfig['driver'], AgentDriver> = {
-  'claude-code': claude, codex, hermes, antigravity, custom,
+  'claude-code': native('claude-code'), codex: native('codex'), pi: native('pi'), hermes, antigravity, custom,
 }

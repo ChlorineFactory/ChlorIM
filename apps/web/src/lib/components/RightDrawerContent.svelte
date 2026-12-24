@@ -8,10 +8,11 @@
   import EmptyState from './EmptyState.svelte'
   import { loadWorkbench } from '$lib/lazy'
 
-  let { workspace, channel, canManage, preview }: {
+  let { workspace, channel, canManage, preview, onDraft }: {
     workspace: Workspace
     channel: Channel
     canManage: boolean
+    onDraft: () => void
     preview: (file: Attachment) => void
   } = $props()
 
@@ -19,7 +20,7 @@
   // 工作台抽屉按需加载；非工作台模式（置顶 / 文件 / 收藏）走下方静态内容。
   let lazyRetry = $state(0)
   const workbenchLoader = $derived(loadWorkbench(workspace.rightMode, lazyRetry))
-  const workbenchProps = $derived(workspace.rightMode === 'inbox' ? { workspace } : { workspace, channel })
+  const workbenchProps = $derived(workspace.rightMode === 'inbox' ? { workspace } : { workspace, channel, onDraft })
   const pins = $derived(workspace.pins.filter(item => !workspace.pendingDeleteIds.has(item.id)))
   const bookmarks = $derived(workspace.bookmarks.filter(item => !workspace.pendingDeleteIds.has(item.message.id)))
 
@@ -30,7 +31,10 @@
   }))
 </script>
 
-{#if workbenchLoader}
+{#if (workspace.rightMode === 'code' || workspace.rightMode === 'git') && workspace.remoteHost && !workspace.remoteHost.online}
+  <EmptyState icon={FolderOpen} title={workspace.remoteHost.name + ' 已离线'}
+    description="请检查远程设备上的 Bridge 服务。重新连接后会自动加载此面板。" />
+{:else if workbenchLoader}
   {#await workbenchLoader}
     <div class="lazy-pane"><span class="spinner"></span> 正在加载面板…</div>
   {:then m}

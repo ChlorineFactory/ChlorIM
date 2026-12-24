@@ -90,6 +90,31 @@ function codexModels(options: Options) {
   })
 }
 
+function piModels(options: Options) {
+  let defaultId: string | undefined
+  return exchange(options.executable ?? 'pi', ['--mode', 'rpc', '--offline', '--no-session', '--no-approve', '--no-extensions', '--no-mcp'],
+    options, { type: 'get_state', id: 'state' }, (frame, send) => {
+      if (frame.type !== 'response') return
+      if (frame.id === 'state') {
+        const current = object(object(frame.data).model)
+        if (current.provider && current.id) defaultId = current.provider + '/' + current.id
+        send({ type: 'get_available_models', id: 'models' })
+      } else if (frame.id === 'models') {
+        const models = object(frame.data).models
+        if (!Array.isArray(models)) throw new Error('Pi did not return a model catalog')
+        return catalog(models.flatMap(value => {
+          const { id, provider, name, reasoning, thinkingLevelMap } = object(value)
+          if (typeof id !== 'string' || typeof provider !== 'string') return []
+          const mapping = object(thinkingLevelMap)
+          const levels = ['off', 'minimal', 'low', 'medium', 'high'].filter(level => mapping[level] !== null)
+          for (const level of ['xhigh', 'max']) if (typeof mapping[level] === 'string') levels.push(level)
+          return [{ id: provider + '/' + id, label: (String(name || id) + ' · ' + provider).slice(0, 256),
+            effort: reasoning ? levels : [] }]
+        }), defaultId)
+      }
+    })
+}
+
 function claudeModels(options: Options) {
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']
@@ -164,6 +189,7 @@ async function hermesModels(options: Options) {
 
 export function discoverRuntimeModels(driver: Exclude<DriverName, 'custom'>, options: Options): Promise<RuntimeModelCatalog> {
   switch (driver) {
+    case 'pi': return piModels(options)
     case 'codex': return codexModels(options)
     case 'claude-code': return claudeModels(options)
     case 'antigravity': return antigravityModels(options)

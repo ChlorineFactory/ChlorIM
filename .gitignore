@@ -8,3 +8,5 @@ __pycache__/
 .pnpm-store/
 .svelte-kit/
 release/
+test-results/
+playwright-report/

@@ -1,17 +1,18 @@
 <script lang="ts">
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
-  let { workspace, dirty, busy, canSave = true, allowPristine = false, onSave, onReset }: {
+  let { workspace, dirty, busy, canSave = true, allowPristine = false, saveLabel = '保存', onSave, onReset }: {
     workspace: Workspace
     dirty: boolean
     busy: boolean
     canSave?: boolean
     allowPristine?: boolean
+    saveLabel?: string
     onSave: () => void
     onReset: () => void
   } = $props()
 
-  $effect(() => dirty ? workspace.trackSettingsDraft() : undefined)
+  $effect(() => dirty ? workspace.settings.trackDraft() : undefined)
 </script>
 
 <div class="settings-save-bar">
@@ -19,7 +20,7 @@
   <div class="row-actions">
     <button type="button" class="button quiet" disabled={busy} onclick={onReset}>放弃</button>
     <button type="submit" class="button primary" disabled={busy || (!dirty && !allowPristine) || !canSave}
-      onclick={(event) => { event.preventDefault(); onSave() }}>保存</button>
+      onclick={(event) => { event.preventDefault(); onSave() }}>{busy ? '处理中…' : saveLabel}</button>
   </div>
 </div>
 

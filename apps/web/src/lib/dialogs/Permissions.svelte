@@ -21,17 +21,17 @@
     ?? channels[0])
 
   $effect(() => {
-    const intent = workspace.settingsIntent
+    const intent = workspace.settings.intent
     if (!intent) return
     if (intent.subTab === 'overrides') {
       tab = 'overrides'
       channelId = intent.channelId ?? ''
     }
-    workspace.settingsIntent = null
+    workspace.settings.intent = null
   })
 
   async function pick(next: Tab) {
-    if (next !== tab && await workspace.canLeaveSettings()) tab = next
+    if (next !== tab && await workspace.settings.canLeave()) tab = next
   }
 </script>
 

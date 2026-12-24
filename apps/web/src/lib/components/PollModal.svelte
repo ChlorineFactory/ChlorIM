@@ -42,7 +42,7 @@
         anonymous,
         thread_root_id: threadRootId,
       })
-      workspace.applyMessage(msg, true)
+      workspace.messages.applyMessage(msg, true)
       close()
     } catch (err) {
       error = errorText(err)

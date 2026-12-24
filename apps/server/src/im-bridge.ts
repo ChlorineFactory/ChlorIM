@@ -15,8 +15,16 @@ type BridgeConfig = {
   verify_token?: string
 }
 
-export function createImBridgeService(services: Pick<Services, 'db' | 'chat' | 'engine' | 'secret' | 'opsLog'>) {
-  const { db, chat, engine, secret, opsLog } = services
+export function createImBridgeService(services: Pick<Services, 'db' | 'chat' | 'engine' | 'secret' | 'opsLog' | 'permissions'>) {
+  const { db, chat, engine, secret, opsLog, permissions } = services
+
+  function canRelay(row: ImBridgeRow, incoming = false) {
+    const creator = db.select({ admin: users.is_admin }).from(users).where(eq(users.id, row.created_by)).get()
+    const channel = db.select().from(channels).where(eq(channels.id, row.channel_id)).get()
+    if (!creator?.admin || !channel || channel.archived_at) return false
+    const access = permissions.resolveChannelPermissions(row.created_by, channel)
+    return access.has('view_channel') && (!incoming || access.has('send_messages'))
+  }
   const tgOffsets = new Map<string, number>()
   let stopped = false
 
@@ -33,7 +41,7 @@ export function createImBridgeService(services: Pick<Services, 'db' | 'chat' | '
     if (cfg.webhook_url) {
       try {
         const u = new URL(cfg.webhook_url)
-        return `${u.host}${u.pathname.slice(0, 24)}…`
+        return u.host
       } catch { return 'Webhook 已配置' }
     }
     return '未配置 Webhook'
@@ -50,7 +58,7 @@ export function createImBridgeService(services: Pick<Services, 'db' | 'chat' | '
       channel_name: ch?.name ?? row.channel_id,
       enabled: row.enabled,
       config_summary: summarize(row.platform, cfg),
-      callback_path: `/api/im-bridges/${row.id}/inbound`,
+      callback_path: cfg.verify_token ? `/api/im-bridges/${row.id}/inbound` : null,
       created_by: row.created_by,
       created_at: row.created_at,
     }
@@ -63,7 +71,7 @@ export function createImBridgeService(services: Pick<Services, 'db' | 'chat' | '
       if (row.platform === 'telegram') {
         if (!cfg.bot_token || !cfg.chat_id) return
         const res = await fetch(`https://api.telegram.org/bot${cfg.bot_token}/sendMessage`, {
-          method: 'POST',
+          method: 'POST', redirect: 'error',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ chat_id: cfg.chat_id, text: `[${authorName}] ${clipped}` }),
           signal: AbortSignal.timeout(10_000),
@@ -72,7 +80,7 @@ export function createImBridgeService(services: Pick<Services, 'db' | 'chat' | '
       } else if (row.platform === 'feishu') {
         if (!cfg.webhook_url) return
         const res = await fetch(cfg.webhook_url, {
-          method: 'POST',
+          method: 'POST', redirect: 'error',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ msg_type: 'text', content: { text: `[${authorName}] ${clipped}` } }),
           signal: AbortSignal.timeout(10_000),
@@ -81,15 +89,15 @@ export function createImBridgeService(services: Pick<Services, 'db' | 'chat' | '
       } else if (row.platform === 'discord') {
         if (!cfg.webhook_url) return
         const res = await fetch(cfg.webhook_url, {
-          method: 'POST',
+          method: 'POST', redirect: 'error',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username: authorName.slice(0, 80), content: clipped.slice(0, 1950) }),
           signal: AbortSignal.timeout(10_000),
         })
         if (!res.ok) opsLog.log('warn', 'bridge', `Discord bridge "${row.name}" returned HTTP ${res.status}`)
       }
-    } catch (err) {
-      opsLog.log('warn', 'bridge', `IM Bridge "${row.name}" outbound error: ${err instanceof Error ? err.message : 'network error'}`)
+    } catch {
+      opsLog.log('warn', 'bridge', `IM Bridge "${row.name}" outbound delivery failed`)
     }
   }
 
@@ -99,7 +107,7 @@ export function createImBridgeService(services: Pick<Services, 'db' | 'chat' | '
     const rows = db.select().from(imBridges)
       .where(eq(imBridges.channel_id, message.channel_id))
       .all()
-      .filter(r => r.enabled)
+      .filter(r => r.enabled && canRelay(r))
     if (!rows.length) return
     const promptHint = message.blocks
       .filter(b => b.type === 'prompt' && !b.resolved_value)
@@ -113,12 +121,13 @@ export function createImBridgeService(services: Pick<Services, 'db' | 'chat' | '
 
   function acceptInbound(row: ImBridgeRow, content: string, senderLabel?: string) {
     const trimmed = content.trim()
-    if (!trimmed) return null
-    const creator = db.select().from(users).where(eq(users.id, row.created_by)).get()
-    if (!creator || creator.disabled) return null
+    if (!trimmed || trimmed.length > 60_000 || stopped) return null
+    // An asynchronous poll can finish after disable, deletion or credential rotation.
+    const live = db.select().from(imBridges).where(eq(imBridges.id, row.id)).get()
+    if (!live?.enabled || live.config_enc !== row.config_enc || !canRelay(live, true)) return null
     const msg = chat.insert({
       channel_id: row.channel_id,
-      author_id: creator.id,
+      author_id: row.created_by,
       content: trimmed,
       webhook_name: `[IM:${row.platform}] ${senderLabel || row.name}`.slice(0, 80),
     })
@@ -132,12 +141,13 @@ export function createImBridgeService(services: Pick<Services, 'db' | 'chat' | '
     if (stopped || process.env.VITEST) return
     const rows = db.select().from(imBridges).where(eq(imBridges.platform, 'telegram')).all().filter(r => r.enabled)
     for (const row of rows) {
+      if (!canRelay(row, true)) continue
       const cfg = decodeConfig(row)
       if (!cfg.bot_token || !cfg.chat_id) continue
       try {
         const offset = tgOffsets.get(row.id) ?? 0
         const res = await fetch(`https://api.telegram.org/bot${cfg.bot_token}/getUpdates?timeout=0&limit=10&offset=${offset}`, {
-          signal: AbortSignal.timeout(8000),
+          signal: AbortSignal.timeout(8000), redirect: 'error',
         })
         if (!res.ok) continue
         const data = await res.json() as {
@@ -230,24 +240,17 @@ export function registerImBridges(app: App, { db, chat, secret, imBridge }: Serv
 
   // Inbound callback endpoint (Feishu / Discord / Telegram webhook)
   app.post('/api/im-bridges/:id/inbound', async c => {
-    const row = db.select().from(imBridges).where(eq(imBridges.id, c.req.param('id'))).get()
-    if (!row || !row.enabled) fail(404, 'BRIDGE_NOT_FOUND', 'IM Bridge not found or disabled')
-    const cfg = imBridge.decodeConfig(row)
     const payload = await c.req.json().catch(() => null) as Record<string, unknown> | null
     if (!payload) fail(400, 'INVALID_PAYLOAD', 'Invalid JSON body')
 
-    // Feishu URL verification handshake
+    const row = db.select().from(imBridges).where(eq(imBridges.id, c.req.param('id'))).get()
+    if (!row?.enabled) fail(404, 'BRIDGE_NOT_FOUND', 'IM Bridge not found or disabled')
+    const cfg = imBridge.decodeConfig(row)
+    const provided = c.req.header('X-Bridge-Token') || c.req.header('X-Telegram-Bot-Api-Secret-Token')
+      || payload.token || (payload.header as Record<string, unknown> | undefined)?.token
+    if (!cfg.verify_token || provided !== cfg.verify_token) fail(403, 'FORBIDDEN', 'Invalid bridge verification token')
     if (payload.type === 'url_verification' && typeof payload.challenge === 'string') {
-      if (cfg.verify_token && payload.token !== cfg.verify_token) fail(403, 'FORBIDDEN', 'Invalid verification token')
       return c.json({ challenge: payload.challenge })
-    }
-
-    if (cfg.verify_token) {
-      const provided = c.req.header('X-Bridge-Token')
-        || (typeof payload.token === 'string' ? payload.token : '')
-        || ((payload.header as Record<string, unknown> | undefined)?.token as string | undefined)
-        || ''
-      if (provided !== cfg.verify_token) fail(403, 'FORBIDDEN', 'Invalid bridge verification token')
     }
 
     let text = ''
@@ -272,6 +275,7 @@ export function registerImBridges(app: App, { db, chat, secret, imBridge }: Serv
 
     if (!text.trim()) return c.json({ ok: true as const, ignored: true })
     const created = imBridge.acceptInbound(row, text, sender)
-    return c.json({ ok: true as const, message_id: created?.id ?? null }, 201)
+    if (!created) fail(403, 'BRIDGE_REJECTED', 'IM Bridge cannot post this message')
+    return c.json({ ok: true as const, message_id: created.id }, 201)
   })
 }

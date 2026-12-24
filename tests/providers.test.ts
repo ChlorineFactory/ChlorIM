@@ -118,13 +118,14 @@ test('passes names for text and attachment-only history without modifying stored
   }, 201)
   const room = await h.api<Channel>('POST', '/api/channels/dm', user.token, { target_user_id: bot.user_id })
   const path = `/api/channels/${room.id}/messages`
-  const attachment = (name: string, key: string) => ({ name, url: '/uploads/' + key.repeat(32), size: 3, mime: 'text/plain' })
   const first = await h.api<Message>('POST', path, user.token, { content: 'See notes', attachments: [
-    attachment('notes.md', 'a'), attachment('main.ts', 'b'),
-  ] }, 201)
-  const second = await h.api<Message>('POST', path, user.token, { content: '', attachments: [attachment('config.yaml', 'c')] }, 201)
+    await h.upload(user.token, 'notes.md'), await h.upload(user.token, 'main.ts'),
+  ], code_quotes: [{ type: 'code_quote', rel_path: 'lib.ts', start_line: 9, end_line: 9, language: 'ts', snippet: 'const snapshot = 9' }] }, 201)
+  const second = await h.api<Message>('POST', path, user.token, { content: '', attachments: [await h.upload(user.token, 'config.yaml')] }, 201)
   await vi.waitFor(() => expect(prompts).toHaveLength(2))
   expect(prompts[0]).toContain('See notes\n[Attachments: notes.md, main.ts]')
+  expect(prompts[0]).toContain('[Code quote: lib.ts#L9]\nconst snapshot = 9\n[/Code quote]')
+  expect(prompts[1]).not.toContain('const snapshot = 9')
   expect(prompts[1]).toContain('See notes\n[Attachments: notes.md, main.ts]')
   expect(prompts[1]).toContain('ADMIN (@admin): [Attachments: config.yaml]')
   expect((await h.api<Message>('GET', `/api/messages/${first.id}`, user.token)).content).toBe('See notes')

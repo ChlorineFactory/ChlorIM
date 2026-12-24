@@ -46,7 +46,7 @@
 
   async function toggleEditor() {
     if (creating) {
-      if (await workspace.canLeaveSettings()) closeEditor()
+      if (await workspace.settings.canLeave()) closeEditor()
     } else {
       original = formValues()
       creating = true
@@ -176,8 +176,8 @@
         <label>出站 Webhook URL<input type="url" bind:value={webhookUrl} required placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." /></label>
       {/if}
 
-      <label>入站校验 Token（可选，用于保护回调接口）
-        <input bind:value={verifyToken} maxlength={256} placeholder="留空则不校验 Header / token 字段" />
+      <label>入站校验 Token（留空关闭 HTTP 入站回调）
+        <input type="password" autocomplete="new-password" bind:value={verifyToken} maxlength={256} placeholder="请设置独立的随机 Token，不影响出站转发和 Telegram 轮询" />
       </label>
 
       <SaveBar {workspace} {dirty} {busy} onSave={() => form?.requestSubmit()} onReset={closeEditor} />

@@ -168,6 +168,14 @@ test('delivers RFC 8291 encrypted Web Push and bridges external IM bidirectional
   }, 201)
   expect(bridge.callback_path).toBe(`/api/im-bridges/${bridge.id}/inbound`)
 
+  expect(bridge.config_summary).not.toContain('feishu-hook')
+  const outboundOnly = await h.api<ImBridge>('POST', '/api/im-bridges', admin.token, {
+    platform: 'feishu', name: 'Outbound only', channel_id: general.id, config: { webhook_url: mockRemote + '/out' },
+  }, 201)
+  expect(outboundOnly.callback_path).toBeNull()
+  await h.api('POST', '/api/im-bridges/' + outboundOnly.id + '/inbound', undefined, { content: 'unverified input' }, 403)
+  await h.api('DELETE', '/api/im-bridges/' + outboundOnly.id, admin.token)
+
   // Outbound message forwarded automatically
   await h.api<Message>('POST', `/api/channels/${general.id}/messages`, admin.token, { content: 'Release v0.8.0 deployed!' }, 201)
   await vi.waitFor(() => expect(imOutbound.length).toBeGreaterThanOrEqual(1))
@@ -191,4 +199,8 @@ test('delivers RFC 8291 encrypted Web Push and bridges external IM bidirectional
   expect(inRes.status).toBe(201)
   const page = await h.api<MessagePage>('GET', `/api/channels/${general.id}/messages`, admin.token)
   expect(page.messages.some(m => m.content === 'Approved from Feishu!' && m.webhook_name?.includes('[IM:feishu]'))).toBe(true)
+  const hook = await h.api<{ url: string }>('POST', '/api/channels/' + general.id + '/webhooks', admin.token, { name: 'Test' }, 201)
+  await h.api('PATCH', '/api/channels/' + general.id, admin.token, { archived: true })
+  await h.api('POST', hook.url, undefined, { content: 'archived' }, 403)
+  await h.api('POST', bridge.callback_path!, undefined, { content: 'archived', token: 'secret-feishu-tok' }, 403)
 })

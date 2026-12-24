@@ -30,7 +30,7 @@
   let tagQuery = $state('')
   let tagDrafts = $state<Record<string, string>>({})
 
-  const feed = $derived(workspace.feed(channel.id, null))
+  const feed = $derived(workspace.messages.feed(channel.id, null))
   const visibleRows = $derived((feed?.rows ?? []).filter(message => !workspace.pendingDeleteIds.has(message.id)))
   const roomBots = $derived(workspace.roomMembers.filter(m => m.kind === 'bot' && !m.disabled))
   const roomHumans = $derived(workspace.roomMembers.filter(m => m.kind === 'human' && !m.disabled))
@@ -85,7 +85,7 @@
     </div>
     {#if feed?.before}
       <button type="button" class="button quiet compact" disabled={feed.loading}
-        onclick={() => workspace.loadFeed(channel.id, null, 'older')}>加载更早卡片</button>
+        onclick={() => workspace.messages.loadFeed(channel.id, null, 'older')}>加载更早卡片</button>
     {/if}
   </div>
 
@@ -94,7 +94,7 @@
   {:else if feed?.error && !visibleRows.length}
     <div class="feed-status" role="alert">
       {feed.error}
-      <button type="button" class="button quiet" onclick={() => workspace.loadFeed(channel.id, null, 'sync')}>重试</button>
+      <button type="button" class="button quiet" onclick={() => workspace.messages.loadFeed(channel.id, null, 'sync')}>重试</button>
     </div>
   {:else if !visibleRows.length}
     <EmptyState icon={StickyNote} title="这里还没有消息" description="发第一条消息，或 @ 一个 Bot 开始协作" />

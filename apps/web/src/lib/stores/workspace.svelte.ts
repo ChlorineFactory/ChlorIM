@@ -1,47 +1,33 @@
 import { replaceState } from '$app/navigation'
 import { page } from '$app/state'
-import { SvelteMap, SvelteSet } from 'svelte/reactivity'
-import { SETTINGS, settingsTabFromHash } from '$lib/settings-registry'
-import type { SettingsTab } from '$lib/settings-registry'
+import { SvelteSet } from 'svelte/reactivity'
+import { DraftStore, scopeKey } from './drafts.svelte'
+import { SettingsNavigation } from './settings-navigation.svelte'
+import { WorkspaceConnection } from './workspace-connection.svelte'
+import { WorkbenchSession } from './workbench-session.svelte'
+import { MessageCache } from './message-cache.svelte'
+import { MessageOutbox } from './message-outbox.svelte'
 import {
-  authResponseSchema, channelListSchema, channelPreferenceSchema, channelSchema, clientDownSchema,
-  clientUpSchema, dmCreateSchema, memberListSchema, messagePatchSchema, messageSchema,
-  okResponseSchema, sendMessageSchema, userSchema, workspaceListSchema,
+  authResponseSchema, channelListSchema, channelPreferenceSchema, channelSchema,
+  dmCreateSchema, memberListSchema, messagePatchSchema, messageSchema,
+  okResponseSchema, userSchema, workspaceListSchema,
 } from '@chiorim/shared'
 import type {
   Attachment, BoardPriority, BoardStage, BoardStatus, Bookmark, BridgeRuntime, Channel, ChannelFile, ChannelPermission,
-  ClientDown, ClientUp, CodeQuoteBlock, InboxItem, Member, Message, NotifyLevel, ReadReceipt, RegisterRequest, Role,
+  ClientDown, InboxItem, Member, Message, NotifyLevel, ReadReceipt, RegisterRequest, Role,
   SendMessageRequest, Skill, Sticker, User, Workspace as FolderWorkspace,
 } from '@chiorim/shared'
 import {
   addPin, api, ApiFailure, createGroupDm, errorText, forkMessage, getSession, listBookmarks, listChannelFiles,
   listChannelReads, listInbox, listPins, listRoles, listSkills, markAllInboxRead, markInboxRead,
-  messages, regenerateMessage, removeBookmark, removeMessage, removePin, runSlashCommand, saveBookmark,
-  sendMessage, toggleReaction, updateChannelPrefs,
+  regenerateMessage, removeBookmark, removeMessage, removePin, runSlashCommand, saveBookmark,
+  toggleReaction, updateChannelPrefs,
 } from '$lib/api'
 
-export const scopeKey = (channel: string, thread?: string | null) => thread ? `${channel}/${thread}` : channel
+export { scopeKey }
 
 const RIGHT_PANEL_MODES = ['members', 'pins', 'files', 'bookmarks', 'code', 'git', 'terminal', 'memory', 'artifacts', 'inbox'] as const
 export type RightPanelMode = typeof RIGHT_PANEL_MODES[number] | 'thread'
-type SettingsIntent = { channelId?: string; subTab?: string }
-
-type Feed = {
-  rows: Message[]
-  before: string | null
-  loading: boolean
-  loaded: boolean
-  error: string
-}
-
-export type PendingMessage = {
-  nonce: string
-  channel: string
-  payload: SendMessageRequest
-  createdAt: number
-  state: 'sending' | 'failed' | 'unconfirmed'
-  error?: string
-}
 
 export type Toast = {
   id: number
@@ -67,10 +53,6 @@ export type ConfirmRequest = {
 }
 
 type Presence = { online: boolean; runtime?: BridgeRuntime }
-type Draft = { text: string; attachments: Attachment[]; codeQuotes?: CodeQuoteBlock[] }
-const compareIds = (a: Message, b: Message) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0
-const sorted = (rows: Iterable<Message>) => Array.from(rows).sort(compareIds)
-const newFeed = (): Feed => ({ rows: [], before: null, loading: false, loaded: false, error: '' })
 const errorOf = (event: Extract<ClientDown, { type: 'error' }>) => event.error.message
 
 export class Workspace {
@@ -86,25 +68,32 @@ export class Workspace {
   activeId = $state('')
   threadId = $state<string | null>(null)
   rightMode = $state<RightPanelMode>('members')
-  rightOpen = $state(true)
+  rightOpen = $state(false)
   rightMobileOpen = $state(false)
-  connection = $state<'connecting' | 'connected' | 'reconnecting'>('connecting')
+  private transport = new WorkspaceConnection({
+    receive: event => this.receive(event),
+    disconnected: () => { this.readSent.clear(); this.outbox.disconnected() },
+    sessionEnded: () => { this.reset(); this.phase = 'auth' },
+    report: error => this.report(error),
+  })
+  get connection() { return this.transport.status }
+  readonly outbox = new MessageOutbox(event => this.transport.send(event))
+  readonly drafts = new DraftStore()
+  readonly settings = new SettingsNavigation(() => Boolean(this.user?.is_admin), options => this.confirm(options))
+
   theme = $state<'dark' | 'light'>('dark')
   chatLayout = $state<'stream' | 'bubble'>('stream')
   enterSends = $state(true)
   desktopNotify = $state(false)
   soundNotify = $state(false)
-  feeds = $state<Record<string, Feed>>({})
-  details = $state<Record<string, Message | null>>({})
-  pending = $state<PendingMessage[]>([])
+  readonly messages = new MessageCache({
+    signal: () => this.lifetime.signal,
+    retainedDetails: () => [this.threadId, this.active?.pinned_message_id],
+    missing: id => { if (this.threadId === id) this.closeThread() },
+    report: error => this.report(error),
+  })
   pendingDeleteIds = new SvelteSet<string>()
   typing = $state<Record<string, string[]>>({})
-  drafts = new SvelteMap<string, Draft>()
-  draftChannelIds = $derived(new Set(
-    [...this.drafts.entries()]
-      .filter(([, draft]) => draft.text.trim() || draft.attachments.length || draft.codeQuotes?.length)
-      .map(([key]) => key.split('/')[0]),
-  ))
   replyingTo = $state<Record<string, Message | null>>({})
   highlightedId = $state<string | null>(null)
   unreadStartId = $state<Record<string, string | null>>({})
@@ -126,6 +115,8 @@ export class Workspace {
   roles = $state<Role[]>([])
   inbox = $state<InboxItem[]>([])
   inboxLoading = $state(false)
+  private inboxRequest = 0
+  private bookmarksRequest = 0
   unreadInboxCount = $derived(this.inbox.filter(i => !i.read_at).length)
   reads = $state<Record<string, ReadReceipt[]>>({})
   channelActivity = $state<Record<string, Array<{ bot_id: string; bot_name: string; triggered_by: string; queued: number }>>>({})
@@ -135,10 +126,6 @@ export class Workspace {
   recalledDraft = $state<{ channelId: string; threadId: string | null; text: string; at: number } | null>(null)
 
   // Global overlays
-  settingsTab = $state<SettingsTab | null>(null)
-  settingsIntent = $state<SettingsIntent | null>(null)
-  settingsDirty = $state(false)
-  settingsShowContent = $state(false)
   searchOpen = $state(false)
   searchChannelFilter = $state('')
   searchInitialQuery = $state('')
@@ -150,6 +137,25 @@ export class Workspace {
 
   // Derived selectors
   active = $derived(this.channels.find(channel => channel.id === this.activeId))
+  activeFolder = $derived(this.workspaces.find(folder => folder.id === this.active?.workspace_id))
+  workbenchKey = $derived(JSON.stringify([this.user?.id, this.activeId, this.activeFolder?.host_bot_id, this.active?.effective_work_dir]))
+  workbench = $derived.by(() => {
+    void this.workbenchKey
+    return new WorkbenchSession()
+  })
+  remoteHost = $derived(this.projectDevice(this.activeFolder))
+
+  projectDevice(folder?: FolderWorkspace) {
+    const id = folder?.host_bot_id
+    if (!id || this.directory[id]?.bot?.mode === 'local') return null
+    const bot = this.directory[id]
+    const live = this.presence[id]
+    return {
+      id, name: live?.runtime?.hostname ?? folder.host_name ?? bot?.display_name ?? '远程设备',
+      online: this.connection === 'connected' && Boolean(live?.online ?? bot?.online) && !bot?.disabled,
+    }
+  }
+
   totalUnread = $derived(this.channels.reduce((sum, channel) => sum + (channel.muted ? 0 : channel.unread_count), 0))
   members = $derived(
     Object.values(this.directory)
@@ -157,6 +163,22 @@ export class Workspace {
       .map(member => this.withPresence(member))
       .sort((a, b) => a.username.localeCompare(b.username)),
   )
+  canBindDevice(id?: string | null) {
+    if (this.user?.is_admin) return true
+    const bot = id ? this.directory[id]?.bot : undefined
+    return Boolean(this.user && bot?.mode === 'bridge' && bot.owner_id === this.user.id)
+  }
+
+  remoteDevices = $derived(this.members.flatMap(member => {
+    if (member.bot?.mode !== 'bridge') return []
+    const runtime = member.bot.runtime_meta
+    return [{
+      bot_id: member.id, canBind: this.canBindDevice(member.id), username: member.username, display_name: member.display_name,
+      hostname: runtime?.hostname ?? this.workspaces.find(folder => folder.host_bot_id === member.id)?.host_name,
+      driver: runtime?.driver ?? member.bot.driver_hint, runtime,
+      online: this.connection === 'connected' && member.online,
+    }]
+  }))
   allMembers = $derived(
     Object.values(this.directory)
       .map(member => this.withPresence(member))
@@ -167,35 +189,22 @@ export class Workspace {
     return member && !member.disabled ? [this.withPresence(member)] : []
   }))
 
+  roomAgents = $derived(this.roomMembers.filter(member => member.kind === 'bot'))
+
   private lifetime = new AbortController()
-  private socket?: WebSocket
-  private heartbeat?: ReturnType<typeof setInterval>
-  private reconnectTimer?: ReturnType<typeof setTimeout>
-  private readyTimer?: ReturnType<typeof setTimeout>
   private highlightTimer?: ReturnType<typeof setTimeout>
-  private attempts = 0
-  private pongAt = 0
-  private sessionConfirmed = false
   private readTimer?: ReturnType<typeof setTimeout>
   private readQueue = new Map<string, string>()
   private readSent = new Map<string, string>()
   private typingAt = new Map<string, number>()
   private typingTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  private pendingTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private deferredDeletes = new Map<string, DeferredDelete>()
-  private syncMarks = new Map<string, Map<string, Message | null>>()
-  private syncAgain = new Set<string>()
-  private detailLoading = new Set<string>()
   private channelEdits = new Map<string, Channel | null>()
   private directoryEdits = new Map<string, Member | null>()
   private syncingLists?: Promise<void>
   private listsGeneration?: AbortSignal
   private memberLoads = new Map<string, { again: boolean }>()
-  private detailsChanged = new Map<string, number>()
-  private feedOrder: string[] = []
   private toastSeq = 0
-  private settingsDrafts = new Set<symbol>()
-  private confirmingSettingsLeave = false
   private pinsRequest = 0
   private filesRequest = 0
   private floatingLayers: Array<() => void> = []
@@ -255,7 +264,7 @@ export class Workspace {
     if (deletion.request) return deletion.request
     clearTimeout(deletion.timer)
     this.dismissToast(deletion.toastId)
-    if (this.findMessage(id)?.reply_count) {
+    if (this.messages.findMessage(id)?.reply_count) {
       this.deferredDeletes.delete(id)
       this.pendingDeleteIds.delete(id)
       this.toast('这条消息已有回复，已取消删除', 'info')
@@ -293,7 +302,7 @@ export class Workspace {
       }
     }
     if (message.thread_root_id && this.connection !== 'connected') {
-      await this.loadDetail(message.thread_root_id, true)
+      await this.messages.loadDetail(message.thread_root_id, true)
     }
   }
 
@@ -308,73 +317,6 @@ export class Workspace {
     const current = this.confirmState
     this.confirmState = null
     current?.resolve(ok)
-  }
-
-  trackSettingsDraft() {
-    const draft = Symbol()
-    this.settingsDrafts.add(draft)
-    this.settingsDirty = true
-    return () => {
-      this.settingsDrafts.delete(draft)
-      this.settingsDirty = this.settingsDrafts.size > 0
-    }
-  }
-
-  async canLeaveSettings() {
-    if (!this.settingsDirty) return true
-    if (this.confirmingSettingsLeave) return false
-    this.confirmingSettingsLeave = true
-    try {
-      return await this.confirm({
-        title: '放弃未保存的修改？',
-        description: '离开后，当前表单里的修改会丢失。',
-        confirmLabel: '放弃修改',
-        danger: true,
-      })
-    } finally {
-      this.confirmingSettingsLeave = false
-    }
-  }
-
-  async openSettings(tab?: SettingsTab, intent: SettingsIntent | null = null) {
-    const entry = SETTINGS.find(item => item.id === (tab ?? 'profile'))
-    const next = entry && (!entry.adminOnly || this.user?.is_admin) ? entry.id : 'profile'
-    const changing = this.settingsTab !== next || !tab || intent !== null
-    if (changing && this.settingsDirty && !await this.canLeaveSettings()) return false
-    this.settingsIntent = intent
-    this.settingsShowContent = Boolean(tab)
-    this.settingsTab = next
-    this.writeSettingsHash()
-    return true
-  }
-
-  async closeSettings() {
-    if (this.settingsDirty && !await this.canLeaveSettings()) return false
-    this.clearSettings()
-    return true
-  }
-
-  clearSettings() {
-    this.settingsTab = null
-    this.settingsIntent = null
-    this.settingsShowContent = false
-    this.settingsDrafts.clear()
-    this.settingsDirty = false
-    this.writeSettingsHash()
-  }
-
-  async readSettingsHash() {
-    const tab = settingsTabFromHash(window.location.hash)
-    const changed = tab ? await this.openSettings(tab) : !this.settingsTab || await this.closeSettings()
-    if (!changed) this.writeSettingsHash()
-  }
-
-  private writeSettingsHash() {
-    if (typeof window === 'undefined') return
-    const url = new URL(window.location.href)
-    if (this.settingsTab) url.hash = `settings/${this.settingsTab}`
-    else if (url.hash.startsWith('#settings/')) url.hash = ''
-    if (url.href !== window.location.href) replaceState(url, page.state)
   }
 
   openSearch(channelId = '', query = '') {
@@ -435,13 +377,13 @@ export class Workspace {
 
   private enter(user: User) {
     try {
-      const saved: unknown = JSON.parse(localStorage.getItem('chior-recent-channels') ?? '[]')
+      const saved: unknown = JSON.parse(localStorage.getItem('chior-recent-channels:' + user.id) ?? '[]')
       this.recentChannelIds = Array.isArray(saved) ? [...new Set(saved.filter((id): id is string => typeof id === 'string'))].slice(0, 20) : []
     } catch { this.recentChannelIds = [] }
     this.user = user
     this.phase = 'workspace'
     this.initialized = true
-    this.connect()
+    this.transport.start(user.id, this.lifetime.signal)
     void this.syncLists().then(() => {
       if (typeof window !== 'undefined') {
         const params = new URLSearchParams(window.location.search)
@@ -464,7 +406,7 @@ export class Workspace {
     void this.refreshSkills()
     void this.refreshInbox()
     void this.refreshRoles()
-    this.loadSavedDrafts()
+    this.drafts.load(user.id)
     if (typeof localStorage !== 'undefined') {
       const savedLayout = localStorage.getItem('chiorim_layout')
       if (savedLayout === 'bubble' || savedLayout === 'stream') this.chatLayout = savedLayout
@@ -484,38 +426,6 @@ export class Workspace {
     try { localStorage.setItem('chior-enter-send', enabled ? '1' : '0') } catch { return false }
     this.enterSends = enabled
     return true
-  }
-
-  private loadSavedDrafts() {
-    try {
-      const raw = localStorage.getItem('chiorim_drafts')
-      if (!raw) return
-      const parsed = JSON.parse(raw) as Record<string, string>
-      for (const [k, text] of Object.entries(parsed)) {
-        if (typeof text === 'string' && text.trim()) this.drafts.set(k, { text, attachments: [] })
-      }
-    } catch { /* ignore */ }
-  }
-
-  saveDraft(key: string, draft: Draft) {
-    if (!draft.text && !draft.attachments.length && !draft.codeQuotes?.length) this.drafts.delete(key)
-    else this.drafts.set(key, draft)
-    this.persistDrafts()
-  }
-
-  clearDraft(key: string) {
-    this.drafts.delete(key)
-    this.persistDrafts()
-  }
-
-  private persistDrafts() {
-    try {
-      const plain: Record<string, string> = {}
-      for (const [k, v] of this.drafts.entries()) {
-        if (v.text.trim()) plain[k] = v.text.slice(0, 8000)
-      }
-      localStorage.setItem('chiorim_drafts', JSON.stringify(plain))
-    } catch { /* ignore */ }
   }
 
   hasPerm(perm: ChannelPermission, channel = this.active): boolean {
@@ -543,10 +453,14 @@ export class Workspace {
   }
 
   async refreshInbox() {
+    const request = ++this.inboxRequest
     this.inboxLoading = true
-    try { this.inbox = await listInbox() }
+    try {
+      const rows = await listInbox()
+      if (request === this.inboxRequest) this.inbox = rows
+    }
     catch { /* optional */ }
-    finally { this.inboxLoading = false }
+    finally { if (request === this.inboxRequest) this.inboxLoading = false }
   }
 
   async markInboxItemRead(id: string) {
@@ -625,9 +539,8 @@ export class Workspace {
     this.directory = {}
     this.presence = {}
     this.memberIds = {}
-    this.feeds = {}
-    this.details = {}
-    this.pending = []
+    this.messages.reset()
+    this.codeJumpTarget = null
     this.deferredDeletes.clear()
     this.pendingDeleteIds.clear()
     this.typing = {}
@@ -636,51 +549,40 @@ export class Workspace {
     this.pins = []
     this.files = []
     this.bookmarks = []
-    this.drafts.clear()
+    this.inbox = []
+    this.inboxRequest++
+    this.bookmarksRequest++
+    this.inboxLoading = this.bookmarksLoading = false
+    this.drafts.reset()
     this.readSent.clear()
     this.typingAt.clear()
-    this.syncMarks.clear()
-    this.syncAgain.clear()
-    this.detailLoading.clear()
-    this.detailsChanged.clear()
     this.channelEdits.clear()
     this.directoryEdits.clear()
     this.memberLoads.clear()
-    this.feedOrder = []
     this.activeId = ''
     this.threadId = null
     this.rightMode = 'members'
-    this.rightOpen = true
+    this.rightOpen = false
     this.rightMobileOpen = false
-    this.clearSettings()
+    this.settings.clear()
     this.searchOpen = false
     this.quickSwitchOpen = false
     this.shortcutsOpen = false
     this.recentChannelIds = []
     this.floatingLayers = []
     this.user = null
-    this.attempts = 0
-    this.sessionConfirmed = false
-    this.connection = 'connecting'
   }
 
   dispose() {
     void this.flushDeferredDeletes()
     this.lifetime.abort()
-    const ws = this.socket
-    this.socket = undefined
-    ws?.close()
-    clearTimeout(this.reconnectTimer)
-    clearTimeout(this.readyTimer)
+    this.outbox.reset()
     clearTimeout(this.highlightTimer)
-    clearInterval(this.heartbeat)
     clearTimeout(this.readTimer)
     this.readTimer = undefined
     this.readQueue.clear()
     for (const timer of this.typingTimers.values()) clearTimeout(timer)
-    for (const timer of this.pendingTimers.values()) clearTimeout(timer)
     this.typingTimers.clear()
-    this.pendingTimers.clear()
     if (this.confirmState) { this.confirmState.resolve(false); this.confirmState = null }
   }
 
@@ -703,62 +605,6 @@ export class Workspace {
       online: member.disabled ? false : live.online,
       bot: member.bot ? { ...member.bot, runtime_meta: live.runtime ?? null } : null,
     }
-  }
-
-  private connect() {
-    const signal = this.lifetime.signal
-    if (signal.aborted) return
-    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/client`)
-    this.socket = ws
-    this.readyTimer = setTimeout(() => ws.close(), 12_000)
-    ws.onmessage = (event: MessageEvent<string>) => {
-      if (this.socket !== ws) return
-      try {
-        const parsed = clientDownSchema.safeParse(JSON.parse(event.data))
-        if (parsed.success) this.receive(parsed.data)
-      } catch (error) { this.report(error) }
-    }
-    ws.onclose = () => {
-      if (this.socket !== ws || signal.aborted) return
-      this.socket = undefined
-      clearTimeout(this.readyTimer)
-      clearInterval(this.heartbeat)
-      this.readSent.clear()
-      this.connection = 'reconnecting'
-      for (const item of this.pending) {
-        if (item.state === 'sending' && this.pendingTimers.has(item.nonce)) {
-          this.failPending(item.nonce, '连接中断，发送结果尚未确认。', 'unconfirmed')
-        }
-      }
-      const timeout = Math.min(30_000, 500 * 2 ** Math.min(this.attempts++, 6))
-      this.reconnectTimer = setTimeout(() => {
-        if (signal.aborted) return
-        void this.reconnect(signal)
-      }, Math.round(timeout * (0.8 + Math.random() * 0.2)))
-    }
-  }
-
-  private async reconnect(signal: AbortSignal) {
-    try {
-      if (this.attempts >= 2 || this.sessionConfirmed) {
-        const session = await getSession(signal)
-        if (!session.user) {
-          this.reset()
-          this.phase = 'auth'
-          return
-        }
-      }
-    } catch (error) {
-      if (signal.aborted) return
-      if (error instanceof ApiFailure && error.status === 401) { this.report(error); return }
-    }
-    if (!signal.aborted) this.connect()
-  }
-
-  private transmit(event: ClientUp) {
-    if (this.connection !== 'connected' || this.socket?.readyState !== WebSocket.OPEN) return false
-    this.socket.send(JSON.stringify(event))
-    return true
   }
 
   private maybeNotify(message: Message) {
@@ -808,33 +654,22 @@ export class Workspace {
     switch (event.type) {
       case 'ready': {
         this.user = event.user
-        this.attempts = 0
-        this.sessionConfirmed = true
-        this.connection = 'connected'
-        this.pongAt = Date.now()
-        clearTimeout(this.readyTimer)
-        clearInterval(this.heartbeat)
         const ids = new Set(event.online_user_ids)
         this.presence = Object.fromEntries([...ids, ...Object.keys(this.directory)].map(id => [
           id, { online: ids.has(id), runtime: event.bridge_runtimes[id] },
         ]))
-        this.heartbeat = setInterval(() => {
-          if (Date.now() - this.pongAt > 55_000) this.socket?.close()
-          else this.transmit({ type: 'ping' })
-        }, 25_000)
         const signal = this.lifetime.signal
         void this.syncLists().then(() => {
           if (signal.aborted || !this.activeId) return
           void this.loadMembers(this.activeId, true)
-          void this.loadFeed(this.activeId, null, 'sync')
+          void this.messages.loadFeed(this.activeId, null, 'sync')
           if (this.threadId) {
-            void this.loadDetail(this.threadId, true)
-            void this.loadFeed(this.activeId, this.threadId, 'sync')
+            void this.messages.loadDetail(this.threadId, true)
+            void this.messages.loadFeed(this.activeId, this.threadId, 'sync')
           }
         }).catch(error => { if (!signal.aborted) this.report(error) })
         return
       }
-      case 'pong': this.pongAt = Date.now(); return
       case 'presence.update':
         this.presence[event.user_id] = { online: event.online, runtime: event.runtime_meta }
         return
@@ -865,56 +700,23 @@ export class Workspace {
         if (this.syncingLists) this.channelEdits.set(event.channel_id, null)
         this.channels = this.channels.filter(channel => channel.id !== event.channel_id)
         delete this.memberIds[event.channel_id]
-        for (const key of Object.keys(this.feeds)) if (key.split('/')[0] === event.channel_id) delete this.feeds[key]
-        for (const [id, message] of Object.entries(this.details)) if (message?.channel_id === event.channel_id) delete this.details[id]
+        this.messages.dropChannel(event.channel_id)
+        this.inbox = this.inbox.filter(item => item.channel_id !== event.channel_id)
+        this.bookmarks = this.bookmarks.filter(item => item.message.channel_id !== event.channel_id)
+        this.inboxRequest++
+        this.bookmarksRequest++
+        this.inboxLoading = this.bookmarksLoading = false
         if (event.channel_id === this.activeId) this.select(this.channels[0]?.id ?? '')
         return
       case 'message.created':
-        if (event.client_nonce) this.dismissPending(event.client_nonce)
-        this.applyMessage(event.message, true)
+        if (event.client_nonce) this.outbox.dismiss(event.client_nonce)
+        this.messages.applyMessage(event.message, true)
         this.maybeNotify(event.message)
         return
-      case 'message.updated': this.applyMessage(event.message); return
-      case 'message.reactions': {
-        for (const [key, feed] of Object.entries(this.feeds)) {
-          if (key.split('/')[0] !== event.channel_id) continue
-          const target = feed.rows.find(row => row.id === event.message_id)
-          if (target) target.reactions = event.reactions
-        }
-        const detail = this.details[event.message_id]
-        if (detail) detail.reactions = event.reactions
-        return
-      }
-      case 'message.deleted': {
-        this.removeMessageFromView(event.channel_id, event.message_id)
-        return
-      }
-      case 'message.delta': {
-        const key = scopeKey(event.channel_id, event.thread_root_id)
-        const marks = this.syncMarks.get(key)
-        const row = this.feeds[key]?.rows.find(item => item.id === event.message_id) ?? this.details[event.message_id] ?? marks?.get(event.message_id)
-        if (!row || row.status !== 'streaming') return
-        marks?.set(row.id, row)
-        this.detailsChanged.set(row.id, (this.detailsChanged.get(row.id) ?? 0) + 1)
-        if (event.part === 'text') row.content += event.delta ?? ''
-        if (event.part === 'thinking') {
-          const last = row.blocks.at(-1)
-          if (last?.type === 'thinking') last.text += event.delta ?? ''
-          else row.blocks.push({ type: 'thinking', text: event.delta ?? '' })
-        }
-        if (event.tool) {
-          const index = row.blocks.findIndex(block => block.type === 'tool_call' && block.id === event.tool?.id)
-          if (index === -1) row.blocks.push({ ...event.tool, type: 'tool_call' })
-          else row.blocks[index] = { ...row.blocks[index], ...event.tool, type: 'tool_call' }
-        }
-        if (event.prompt) {
-          const index = row.blocks.findIndex(block => block.type === 'prompt' && block.id === event.prompt?.id)
-          if (index === -1) row.blocks.push({ ...event.prompt, type: 'prompt' })
-          else row.blocks[index] = { ...row.blocks[index], ...event.prompt, type: 'prompt' }
-        }
-        if (Object.hasOwn(this.details, row.id)) this.details[row.id] = row
-        return
-      }
+      case 'message.updated': this.messages.applyMessage(event.message); return
+      case 'message.reactions': this.messages.reactions(event.message_id, event.reactions); return
+      case 'message.deleted': this.removeMessageFromView(event.channel_id, event.message_id); return
+      case 'message.delta': this.messages.delta(event); return
       case 'typing': this.receiveTyping(event); return
       case 'read.updated': {
         const list = this.reads[event.channel_id] ?? []
@@ -939,7 +741,7 @@ export class Workspace {
         return
       }
       case 'error':
-        if (event.client_nonce) this.failPending(event.client_nonce, errorOf(event))
+        if (event.client_nonce) this.outbox.fail(event.client_nonce, errorOf(event))
         else this.toast(errorOf(event), 'error')
     }
   }
@@ -981,7 +783,9 @@ export class Workspace {
       }
       const selected = byId.get(this.activeId)
       if (!selected) {
-        const firstChannel = this.channels.find(channel => channel.name === 'general' && channel.type === 'public')
+        // Restore only this tab's channel, after checking the current user's access.
+        const firstChannel = this.initialChannel(byId)
+          ?? this.channels.find(channel => channel.name === 'general' && channel.type === 'public')
           ?? this.channels.find(channel => channel.type !== 'dm')
           ?? this.channels[0]
         if (firstChannel) this.select(firstChannel.id)
@@ -1004,51 +808,23 @@ export class Workspace {
       .reduce((sum, c) => sum + c.unread_count, 0)
   }
 
-  private touchFeed(key: string) {
-    this.feedOrder = [key, ...this.feedOrder.filter(item => item !== key)]
-  }
-
   private pruneMemory() {
     const activeMain = this.activeId ? scopeKey(this.activeId, null) : ''
     const activeThread = this.activeId && this.threadId ? scopeKey(this.activeId, this.threadId) : ''
     const protectedKeys = new Set([activeMain, activeThread].filter(Boolean))
-    for (const item of this.pending) protectedKeys.add(scopeKey(item.channel, item.payload.thread_root_id))
+    for (const item of this.outbox.pending) protectedKeys.add(scopeKey(item.channel, item.payload.thread_root_id))
 
-    // Trim inactive feeds to latest 80 messages to keep DOM & heap bounded.
-    for (const [key, feed] of Object.entries(this.feeds)) {
-      if (protectedKeys.has(key) || feed.loading) continue
-      if (feed.rows.some(row => row.status === 'streaming' || row.status === 'queued')) { protectedKeys.add(key); continue }
-      if (feed.rows.length > 80) {
-        feed.rows = feed.rows.slice(-80)
-        feed.before = feed.rows[0]?.id ?? feed.before
-      }
-    }
+    this.messages.prune(protectedKeys)
+  }
 
-    // Evict least-recently-used inactive feeds beyond 8 cached views.
-    const keep: string[] = []
-    for (const key of this.feedOrder) {
-      if (!this.feeds[key]) continue
-      if (protectedKeys.has(key) || keep.length < 8) {
-        keep.push(key)
-      } else {
-        delete this.feeds[key]
-      }
-    }
-    this.feedOrder = keep
-
-    // Cap single-message detail cache at 120 entries.
-    const detailKeys = Object.keys(this.details)
-    if (detailKeys.length > 120) {
-      const keepDetails = new Set([this.threadId, this.active?.pinned_message_id].filter((id): id is string => Boolean(id)))
-      let toDrop = detailKeys.length - 120
-      for (const id of detailKeys) {
-        if (toDrop <= 0) break
-        if (keepDetails.has(id)) continue
-        delete this.details[id]
-        this.detailsChanged.delete(id)
-        toDrop--
-      }
-    }
+  private initialChannel(channels: Map<string, Channel>) {
+    if (!this.user || this.activeId) return
+    const explicit = new URLSearchParams(window.location.search).get('channel')
+    if (explicit) return channels.get(explicit)
+    try {
+      const saved = sessionStorage.getItem('chior-active-channel:' + this.user.id)
+      if (saved) return channels.get(saved)
+    } catch { /* Storage may be disabled. */ }
   }
 
   private activateChannel(id: string) {
@@ -1061,19 +837,26 @@ export class Workspace {
     this.pins = []
     this.files = []
     this.rightMode = 'members'
+    this.rightOpen = false
     this.rightMobileOpen = false
     this.pinsLoading = false
     this.filesLoading = false
     if (!id) return
     this.recentChannelIds = [id, ...this.recentChannelIds.filter(item => item !== id)].slice(0, 20)
-    try { localStorage.setItem('chior-recent-channels', JSON.stringify(this.recentChannelIds)) } catch { /* optional */ }
+    if (this.user) {
+      try { sessionStorage.setItem('chior-active-channel:' + this.user.id, id) } catch { /* optional */ }
+      try { localStorage.setItem('chior-recent-channels:' + this.user.id, JSON.stringify(this.recentChannelIds)) } catch { /* optional */ }
+    }
     let saved: string | null = null
     try { saved = localStorage.getItem(`chior-right-mode:${id}`) } catch { /* Optional */ }
     const restore = RIGHT_PANEL_MODES.find(mode => mode === saved)
-    if (restore) this.openRightPanel(restore)
+    if (restore && window.matchMedia('(min-width: 901px)').matches) {
+      this.openRightPanel(restore)
+      this.rightMobileOpen = false
+    }
     void this.loadMembers(id)
     void this.loadReads(id)
-    if (restore !== 'pins') void this.refreshPins(id)
+    if (!this.rightOpen || restore !== 'pins') void this.refreshPins(id)
   }
 
   select(id: string) {
@@ -1081,11 +864,10 @@ export class Workspace {
     this.activateChannel(id)
     if (!id) { this.pruneMemory(); return }
     const hadUnread = this.active?.unread_count ?? 0
-    this.ensureFeed(id)
     this.pruneMemory()
-    void this.loadFeed(id, null, 'sync').then(() => {
+    void this.messages.loadFeed(id, null, 'sync').then(() => {
       if (hadUnread > 0) {
-        const rows = this.feeds[id]?.rows ?? []
+        const rows = this.messages.feed(id)?.rows ?? []
         const others = rows.filter(row => row.author_id !== this.user?.id)
         const firstUnread = others.at(-Math.min(hadUnread, others.length))
         this.unreadStartId[id] = firstUnread?.id ?? null
@@ -1128,9 +910,9 @@ export class Workspace {
     if (!this.activeId) return
     this.threadId = id
     this.openRightPanel('thread')
-    this.ensureFeed(this.activeId, id)
-    void this.loadFeed(this.activeId, id, 'sync')
-    if (!this.findMessage(id)) void this.loadDetail(id)
+    this.pruneMemory()
+    void this.messages.loadFeed(this.activeId, id, 'sync')
+    if (!this.messages.findMessage(id)) void this.messages.loadDetail(id)
   }
 
   closeThread() {
@@ -1153,6 +935,7 @@ export class Workspace {
   }
 
   closeRightPanel() {
+    try { localStorage.removeItem('chior-right-mode:' + this.activeId) } catch { /* Optional */ }
     this.threadId = null
     if (this.rightMode === 'thread') this.rightMode = 'members'
     this.rightOpen = false
@@ -1165,7 +948,7 @@ export class Workspace {
     this.rightMode = mode
     this.rightOpen = true
     this.rightMobileOpen = true
-    if (mode !== 'thread') {
+    if (mode !== 'thread' && window.matchMedia('(min-width: 901px)').matches) {
       try { localStorage.setItem(`chior-right-mode:${this.activeId}`, mode) } catch { /* Optional */ }
     }
     if (mode === 'pins' && this.activeId) void this.refreshPins(this.activeId)
@@ -1181,7 +964,7 @@ export class Workspace {
 
   async forkFromMessage(messageId: string, note?: string) {
     const forked = await forkMessage(messageId, note)
-    this.applyMessage(forked, true)
+    this.messages.applyMessage(forked, true)
     this.openThread(forked.id)
     this.toast('已创建分支 Thread（自动继承原历史上下文）', 'success')
     return forked
@@ -1226,10 +1009,14 @@ export class Workspace {
   }
 
   async refreshBookmarks() {
+    const request = ++this.bookmarksRequest
     this.bookmarksLoading = true
-    try { this.bookmarks = await listBookmarks() }
+    try {
+      const rows = await listBookmarks()
+      if (request === this.bookmarksRequest) this.bookmarks = rows
+    }
     catch (error) { this.report(error) }
-    finally { this.bookmarksLoading = false }
+    finally { if (request === this.bookmarksRequest) this.bookmarksLoading = false }
   }
 
   async toggleBookmark(message: Message) {
@@ -1246,17 +1033,15 @@ export class Workspace {
 
   async react(messageId: string, emoji: string) {
     const { reactions } = await toggleReaction(messageId, emoji)
-    for (const feed of Object.values(this.feeds)) {
-      const target = feed.rows.find(row => row.id === messageId)
-      if (target) target.reactions = reactions
-    }
-    const detail = this.details[messageId]
-    if (detail) detail.reactions = reactions
+    this.messages.reactions(messageId, reactions)
   }
 
   async regenerate(messageId: string) {
-    const updated = await regenerateMessage(messageId)
-    this.applyMessage(updated)
+    if (!await this.confirm({
+      title: '重新执行这条消息？', confirmLabel: '重新执行', danger: true,
+      description: '将用原消息再次发起任务，覆盖当前回复和执行记录，不会重发追加指令。已执行的文件修改或命令不会回滚，请先确认不会重复操作。',
+    })) return
+    await this.messages.runAction(messageId, () => regenerateMessage(messageId))
   }
 
   async setBoardStatus(message: Message, board_status: BoardStatus) {
@@ -1264,7 +1049,7 @@ export class Workspace {
       `/messages/${message.id}`, messageSchema, 'PATCH',
       messagePatchSchema.parse({ board_status }),
     )
-    this.applyMessage(updated)
+    this.messages.applyMessage(updated)
   }
 
   async updateBoardCard(message: Message, patch: {
@@ -1278,7 +1063,7 @@ export class Workspace {
       `/messages/${message.id}`, messageSchema, 'PATCH',
       messagePatchSchema.parse(patch),
     )
-    this.applyMessage(updated)
+    this.messages.applyMessage(updated)
     if (patch.assignee_bot_id) {
       this.toast('已指派 Bot 在 Thread 中自动处理', 'success')
     } else if (patch.assignee_user_id) {
@@ -1302,20 +1087,13 @@ export class Workspace {
     this.openRightPanel('code')
   }
 
-  addCodeQuoteToDraft(channelId: string, threadId: string | null, quote: CodeQuoteBlock) {
-    const key = scopeKey(channelId, threadId)
-    const current = this.drafts.get(key) ?? { text: '', attachments: [], codeQuotes: [] }
-    const quotes = [...(current.codeQuotes ?? []), quote].slice(-5)
-    this.drafts.set(key, { ...current, codeQuotes: quotes })
-  }
-
   async sendSticker(channelId: string, threadId: string | null, sticker: Sticker) {
     const created = await api(`/channels/${channelId}/messages`, messageSchema, 'POST', {
       content: '',
       thread_root_id: threadId ?? null,
       sticker_id: sticker.id,
     })
-    this.applyMessage(created, true)
+    this.messages.applyMessage(created, true)
   }
 
   async assignBoardBot(message: Message, assignee_bot_id: string | null) {
@@ -1323,7 +1101,7 @@ export class Workspace {
       `/messages/${message.id}`, messageSchema, 'PATCH',
       messagePatchSchema.parse({ assignee_bot_id }),
     )
-    this.applyMessage(updated)
+    this.messages.applyMessage(updated)
     if (assignee_bot_id) {
       this.toast('已指派 Bot 在 Thread 中自动处理，完成后将自动标记为已处理', 'success')
     }
@@ -1333,111 +1111,21 @@ export class Workspace {
     this.replyingTo[scopeKey(channelId, threadId)] = message
   }
 
-  appendDraft(channelId: string, threadId: string | null, snippet: string) {
-    const key = scopeKey(channelId, threadId)
-    const current = this.drafts.get(key) ?? { text: '', attachments: [] }
-    const sep = current.text && !current.text.endsWith('\n') && !current.text.endsWith(' ') ? '\n' : ''
-    this.drafts.set(key, { ...current, text: `${current.text}${sep}${snippet}` })
-  }
-
   async jumpToMessage(channelId: string, messageId: string, threadRootId?: string | null) {
     this.activateChannel(channelId)
     if (threadRootId) {
       this.threadId = threadRootId
       this.openRightPanel('thread')
-      if (!this.findMessage(threadRootId)) await this.loadDetail(threadRootId)
-      await this.loadAround(channelId, threadRootId, messageId)
+      if (!this.messages.findMessage(threadRootId)) await this.messages.loadDetail(threadRootId)
+      await this.messages.loadAround(channelId, threadRootId, messageId)
     } else {
-      await this.loadAround(channelId, null, messageId)
+      await this.messages.loadAround(channelId, null, messageId)
     }
     this.highlightedId = messageId
     clearTimeout(this.highlightTimer)
     this.highlightTimer = setTimeout(() => {
       if (this.highlightedId === messageId) this.highlightedId = null
     }, 2600)
-  }
-
-  async loadAround(channel: string, thread: string | null, targetId: string) {
-    const key = scopeKey(channel, thread)
-    const feed = this.ensureFeed(channel, thread)
-    if (feed.rows.some(row => row.id === targetId)) return
-    const signal = this.lifetime.signal
-    feed.loading = true
-    feed.error = ''
-    try {
-      const page = await messages(channel, { thread, around: targetId, limit: 50 }, signal)
-      if (signal.aborted || this.feeds[key] !== feed) return
-      const merged = new Map(feed.rows.map(row => [row.id, row]))
-      for (const row of page.messages) merged.set(row.id, row)
-      feed.rows = sorted(merged.values())
-      feed.before = page.next_before
-      feed.loaded = true
-    } catch (error) {
-      if (!signal.aborted) this.report(error)
-    } finally {
-      feed.loading = false
-    }
-  }
-
-  feed(channel: string, thread?: string | null) {
-    return this.feeds[scopeKey(channel, thread)]
-  }
-
-  private ensureFeed(channel: string, thread?: string | null) {
-    const key = scopeKey(channel, thread)
-    this.feeds[key] ??= newFeed()
-    this.touchFeed(key)
-    return this.feeds[key]
-  }
-
-  async loadFeed(channel: string, thread: string | null, direction: 'older' | 'sync') {
-    const key = scopeKey(channel, thread)
-    const feed = this.ensureFeed(channel, thread)
-    if (feed.loading) {
-      if (direction === 'sync') this.syncAgain.add(key)
-      return
-    }
-    if (direction === 'older' && !feed.before) return
-    const signal = this.lifetime.signal
-    feed.loading = true
-    feed.error = ''
-    const marks = new Map<string, Message | null>()
-    this.syncMarks.set(key, marks)
-    try {
-      const oldest = direction === 'sync' ? feed.rows[0]?.id : undefined
-      const baseline = new Set(feed.rows.map(row => row.id))
-      const pulled = new Map<string, Message>()
-      let before = direction === 'older' ? feed.before : null
-      do {
-        const page = await messages(channel, { thread, before }, signal)
-        if (signal.aborted || this.feeds[key] !== feed) return
-        for (const row of page.messages) pulled.set(row.id, row)
-        before = page.next_before
-        if (!oldest || page.messages.some(row => row.id <= oldest)) break
-      } while (before)
-      const current = new Map(feed.rows.map(row => [row.id, row]))
-      if (direction === 'sync') {
-        for (const id of baseline) if (!marks.has(id) && !pulled.has(id)) current.delete(id)
-      }
-      for (const [id, row] of pulled) {
-        const live = marks.get(id)
-        if (live === null) continue
-        const latest = live ?? row
-        current.set(id, latest)
-        if (Object.hasOwn(this.details, id)) this.details[id] = latest
-      }
-      feed.rows = sorted(current.values())
-      feed.before = before
-      feed.loaded = true
-    } catch (error) {
-      if (signal.aborted || this.feeds[key] !== feed) return
-      feed.error = errorText(error)
-      if (error instanceof ApiFailure && error.status === 401) this.report(error)
-    } finally {
-      if (this.syncMarks.get(key) === marks) this.syncMarks.delete(key)
-      feed.loading = false
-      if (!signal.aborted && this.feeds[key] === feed && this.syncAgain.delete(key)) void this.loadFeed(channel, thread, 'sync')
-    }
   }
 
   async loadMembers(channel: string, queue = false) {
@@ -1464,54 +1152,9 @@ export class Workspace {
     }
   }
 
-  findMessage(id: string) {
-    return Object.values(this.feeds).find(feed => feed.rows.some(row => row.id === id))?.rows.find(row => row.id === id)
-      ?? this.details[id] ?? undefined
-  }
-
-  async loadDetail(id: string, refresh = false) {
-    if (this.detailLoading.has(id) || (!refresh && this.findMessage(id))) return
-    const signal = this.lifetime.signal
-    const previous = this.detailsChanged.get(id)
-    this.detailLoading.add(id)
-    try {
-      const row = await api(`/messages/${id}`, messageSchema, 'GET', undefined, signal)
-      if (signal.aborted || this.detailsChanged.get(id) !== previous) return
-      this.details[id] = row
-      this.applyMessage(row)
-    } catch (error) {
-      if (signal.aborted || this.detailsChanged.get(id) !== previous) return
-      if (error instanceof ApiFailure && error.status === 404) {
-        this.details[id] = null
-        if (this.threadId === id) this.closeThread()
-      } else this.report(error)
-    } finally {
-      if (!signal.aborted) this.detailLoading.delete(id)
-    }
-  }
-
-  applyMessage(message: Message, insert = false) {
-    const key = scopeKey(message.channel_id, message.thread_root_id)
-    const feed = this.feeds[key]
-    const current = feed?.rows.find(row => row.id === message.id)
-    if (current && current.updated_at > message.updated_at) return
-    this.syncMarks.get(key)?.set(message.id, message)
-    this.detailsChanged.set(message.id, (this.detailsChanged.get(message.id) ?? 0) + 1)
-    if (feed && (insert || current)) {
-      feed.rows = sorted([...feed.rows.filter(row => row.id !== message.id), message])
-    }
-    if (Object.hasOwn(this.details, message.id) || this.threadId === message.id ||
-        this.active?.pinned_message_id === message.id) this.details[message.id] = message
-  }
-
   private removeMessageFromView(channelId: string, messageId: string) {
-    for (const [key, feed] of Object.entries(this.feeds)) {
-      if (key.split('/')[0] !== channelId) continue
-      this.syncMarks.get(key)?.set(messageId, null)
-      if (feed.rows.some(row => row.id === messageId)) feed.rows = feed.rows.filter(row => row.id !== messageId)
-    }
-    this.detailsChanged.set(messageId, (this.detailsChanged.get(messageId) ?? 0) + 1)
-    this.details[messageId] = null
+    this.messages.remove(channelId, messageId)
+    this.drafts.steering.delete(messageId)
     this.pins = this.pins.filter(item => item.id !== messageId)
     this.bookmarks = this.bookmarks.filter(item => item.message.id !== messageId)
     this.selectedIds = this.selectedIds.filter(id => id !== messageId)
@@ -1522,52 +1165,25 @@ export class Workspace {
     const trimmed = raw.content.trim()
     if (!raw.attachments?.length && /^\/(?:reset|model|ask|status)(?:\s|$)/i.test(trimmed)) {
       const result = await runSlashCommand(channel, trimmed, raw.thread_root_id)
-      if (result.created_message) this.applyMessage(result.created_message, true)
+      if (result.created_message) this.messages.applyMessage(result.created_message, true)
       this.toast(result.message, 'success')
       return
     }
-    const payload = sendMessageSchema.parse(raw)
-    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
     const signal = this.lifetime.signal
-    this.pending = [...this.pending, { nonce, channel, payload, createdAt: Date.now(), state: 'sending' }]
-    if (!navigator.onLine) {
-      this.failPending(nonce, '当前离线，恢复网络后可重试')
-      return
-    }
-    const event = clientUpSchema.parse({ type: 'message.send', channel_id: channel, ...payload, client_nonce: nonce })
-    if (this.transmit(event)) {
-      this.pendingTimers.set(nonce, setTimeout(() => this.failPending(nonce, '服务器尚未确认这条消息。', 'unconfirmed'), 12_000))
-      return
-    }
     try {
-      const sent = await sendMessage(channel, payload, signal)
-      if (signal.aborted) return
-      this.applyMessage(sent, true)
-      this.dismissPending(nonce)
-      if (sent.thread_root_id) void this.loadDetail(sent.thread_root_id, true)
+      const sent = await this.outbox.send(channel, raw, signal)
+      if (!sent || signal.aborted) return
+      this.messages.applyMessage(sent, true)
+      if (sent.thread_root_id) void this.messages.loadDetail(sent.thread_root_id, true)
     } catch (error) {
-      if (signal.aborted) return
-      if (error instanceof ApiFailure && error.status === 401) { this.report(error); return }
-      this.failPending(nonce, errorText(error), error instanceof ApiFailure ? 'failed' : 'unconfirmed')
+      if (!signal.aborted) this.report(error)
     }
   }
 
-  private failPending(nonce: string, error: string, state: PendingMessage['state'] = 'failed') {
-    clearTimeout(this.pendingTimers.get(nonce))
-    this.pendingTimers.delete(nonce)
-    this.pending = this.pending.map(item => item.nonce === nonce ? { ...item, error, state } : item)
-  }
-
-  dismissPending(nonce: string) {
-    clearTimeout(this.pendingTimers.get(nonce))
-    this.pendingTimers.delete(nonce)
-    this.pending = this.pending.filter(item => item.nonce !== nonce)
-  }
-
-  async abort(id: string) {
-    if (this.transmit({ type: 'message.abort', message_id: id })) return
+  async abort(id: string, { waitForAck = false } = {}) {
+    if (!waitForAck && this.transport.send({ type: 'message.abort', message_id: id })) return
     await api(`/messages/${id}/abort`, okResponseSchema, 'POST')
-    await this.loadDetail(id, true)
+    await this.messages.loadDetail(id, true)
   }
 
   markRead(channel: string, id: string) {
@@ -1586,7 +1202,7 @@ export class Workspace {
     for (const [channel, id] of entries) {
       if (signal.aborted || (this.readSent.get(channel) ?? '') >= id) continue
       this.readSent.set(channel, id)
-      if (this.transmit({ type: 'read.ack', channel_id: channel, last_read_message_id: id })) continue
+      if (this.transport.send({ type: 'read.ack', channel_id: channel, last_read_message_id: id })) continue
       try {
         await api(`/channels/${channel}/read`, okResponseSchema, 'POST', { last_read_message_id: id }, signal)
         if (!signal.aborted) await this.syncLists()
@@ -1600,7 +1216,7 @@ export class Workspace {
   announceTyping(channel: string, thread?: string | null) {
     const key = scopeKey(channel, thread)
     if (Date.now() - (this.typingAt.get(key) ?? 0) < 1600) return
-    if (this.transmit({ type: 'typing', channel_id: channel, thread_root_id: thread })) this.typingAt.set(key, Date.now())
+    if (this.transport.send({ type: 'typing', channel_id: channel, thread_root_id: thread })) this.typingAt.set(key, Date.now())
   }
 
   private receiveTyping(event: Extract<ClientDown, { type: 'typing' }>) {

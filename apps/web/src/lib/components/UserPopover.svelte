@@ -41,7 +41,7 @@
 
   function mentionUser() {
     if (!member || !workspace.activeId) return
-    workspace.appendDraft(workspace.activeId, workspace.threadId, `@${member.username} `)
+    workspace.drafts.append(workspace.activeId, workspace.threadId, `@${member.username} `)
     close()
   }
 </script>

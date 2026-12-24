@@ -1,27 +1,27 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte'
+  import { untrack } from 'svelte'
   import {
     ArrowUp, Check, ChevronRight, Folder, FolderOpen, FolderPlus, GitBranch, HardDrive, RefreshCw, Trash2, X,
   } from 'lucide-svelte'
   import { workspaceCreateSchema, workspacePatchSchema, workspaceSchema } from '@chiorim/shared'
-  import type { BridgeDevice, BridgeFsList, Workspace as FolderGroup } from '@chiorim/shared'
+  import type { BridgeFsList, Workspace as FolderGroup } from '@chiorim/shared'
   import {
-    api, cloneHostRepo, deleteHostFs, errorText, listBridgeDevices, listBridgeFs, listHostFs, mkdirHostFs, remove,
+    api, cloneHostRepo, deleteHostFs, errorText, listBridgeFs, listHostFs, mkdirHostFs, remove,
   } from '$lib/api'
   import { shortPath } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
 
-  let { workspace, initial, close }: {
+  let { workspace, initial, deviceId, close }: {
     workspace: Workspace
     initial?: FolderGroup
+    deviceId?: string
     close: () => void
   } = $props()
 
   const isAdmin = $derived(Boolean(workspace.user?.is_admin))
   const canDelete = $derived(Boolean(initial && (isAdmin || workspace.user?.id === initial.created_by) && workspace.workspaces.length > 1))
 
-  let devices = $state<BridgeDevice[]>([])
-  let hostBotId = $state(untrack(() => initial?.host_bot_id ?? ''))
+  let hostBotId = $state(untrack(() => initial?.host_bot_id ?? deviceId ?? ''))
   let workDir = $state(untrack(() => initial?.work_dir ?? ''))
   let name = $state(untrack(() => initial?.name ?? ''))
   let nameTouched = $state(untrack(() => Boolean(initial?.name)))
@@ -42,40 +42,35 @@
   let toolBusy = $state(false)
   let toolError = $state('')
 
-  const remoteDevices = $derived(devices.filter(item => {
-    const member = workspace.allMembers.find(m => m.id === item.bot_id)
-    return member?.bot?.mode === 'bridge'
-  }))
-  const selectedDevice = $derived(devices.find(item => item.bot_id === hostBotId) ?? null)
-  const browsingHost = $derived(!hostBotId || workspace.allMembers.find(m => m.id === hostBotId)?.bot?.mode === 'local')
+  const remoteDevices = $derived(workspace.remoteDevices.filter(device => device.canBind))
+  const selectedDevice = $derived(remoteDevices.find(item => item.bot_id === hostBotId))
+  const browsingHost = $derived(!hostBotId || workspace.directory[hostBotId]?.bot?.mode === 'local')
+  const canBrowse = $derived(browsingHost ? isAdmin : Boolean(selectedDevice?.online))
+  let filter = $state('')
+  let request: AbortController | undefined
+  const entries = $derived(fsData?.entries.filter(item => item.name.toLowerCase().includes(filter.trim().toLowerCase())) ?? [])
   const canModifyFs = $derived(isAdmin && browsingHost && Boolean(fsData?.path))
 
   function formatDisplayPath(value?: string | null) {
     if (!value) return '~'
-    if (homePath) {
+    if (browsingHost && homePath) {
       if (value === homePath) return '~'
       if (value.startsWith(homePath + '/')) return '~/' + value.slice(homePath.length + 1)
     }
     return shortPath(value)
   }
 
-  onMount(() => {
-    void listBridgeDevices().then(list => {
-      devices = list
-      if (hostBotId) {
-        const current = list.find(item => item.bot_id === hostBotId)
-        const isLocal = workspace.allMembers.find(m => m.id === hostBotId)?.bot?.mode === 'local'
-        if (isLocal) {
-          void browseHost(workDir || undefined)
-        } else if (current?.online) {
-          void browse(workDir || undefined)
-        }
-      } else {
-        void browseHost(workDir || undefined)
-      }
-    }).catch(() => {
-      void browseHost(workDir || undefined)
-    })
+  // Watch the selected device's connection, not every presence event in the workspace.
+  $effect(() => {
+    const device = hostBotId
+    if (canBrowse) untrack(() => void browse(workDir || undefined))
+    return () => {
+      request?.abort()
+      fsLoading = false
+      fsData = null
+      fsError = ''
+      if (device !== hostBotId) filter = ''
+    }
   })
 
   function applyPath(nextPath: string) {
@@ -86,51 +81,32 @@
     if (base) name = base
   }
 
-  async function browseHost(targetPath?: string) {
+  async function browse(path?: string) {
+    if (!canBrowse) return
+    request?.abort()
+    request = new AbortController()
+    const { signal } = request
     fsLoading = true
     fsError = ''
+    filter = ''
     try {
-      if (!homePath) {
-        const homeListing = await listHostFs()
-        homePath = homeListing.path
-        if (!targetPath) {
-          fsData = homeListing
-          return
-        }
-      }
-      fsData = await listHostFs(targetPath)
+      const listing = browsingHost ? await listHostFs(path, signal) : await listBridgeFs(hostBotId, path, signal)
+      if (signal.aborted) return
+      if (browsingHost && !path) homePath = listing.path
+      fsData = listing
     } catch (failure) {
-      if (targetPath && homePath) {
-        try {
-          fsData = await listHostFs()
-          return
-        } catch { /* fall through */ }
-      }
+      if (signal.aborted) return
       fsError = errorText(failure)
-      fsData = null
-    } finally { fsLoading = false }
+    } finally { if (!signal.aborted) fsLoading = false }
   }
 
-  async function browse(targetPath?: string) {
-    if (browsingHost) return browseHost(targetPath)
-    if (!hostBotId) return
-    fsLoading = true
-    fsError = ''
-    try {
-      fsData = await listBridgeFs(hostBotId, targetPath)
-    } catch (failure) {
-      fsError = errorText(failure)
-      fsData = null
-    } finally { fsLoading = false }
-  }
-
-  function onDeviceChange() {
-    fsData = null
-    fsError = ''
+  function changeDevice(id: string) {
+    if (id === hostBotId) return
+    hostBotId = id
+    workDir = ''
+    if (!nameTouched) name = ''
     activeTool = 'none'
     toolError = ''
-    if (browsingHost) void browseHost()
-    else if (selectedDevice?.online) void browse()
   }
 
   function openTool(tool: 'mkdir' | 'clone') {
@@ -148,7 +124,7 @@
       const created = await mkdirHostFs(fsData.path, newFolderName.trim())
       activeTool = 'none'
       newFolderName = ''
-      await browseHost(fsData.path)
+      await browse(fsData.path)
       applyPath(created.path)
       workspace.toast(`已创建文件夹「${created.name}」`, 'success')
     } catch (failure) {
@@ -172,7 +148,7 @@
         workDir = ''
         if (!nameTouched) name = ''
       }
-      await browseHost(fsData?.path || undefined)
+      await browse(fsData?.path || undefined)
       workspace.toast(`已删除文件夹「${folderName}」`, 'info')
     } catch (failure) {
       fsError = errorText(failure)
@@ -188,7 +164,7 @@
       activeTool = 'none'
       cloneRepo = ''
       cloneDirName = ''
-      await browseHost(fsData.path)
+      await browse(fsData.path)
       applyPath(cloned.path)
       workspace.toast(`已克隆仓库到「${cloned.name}」`, 'success')
     } catch (failure) {
@@ -244,11 +220,14 @@
 </script>
 
 <form class="stack-form" onsubmit={submit}>
-  {#if remoteDevices.length}
+  {#if remoteDevices.length || hostBotId}
     <label>
       <span class="label-with-icon"><HardDrive size={13} /> 来源设备</span>
-      <select bind:value={hostBotId} onchange={onDeviceChange}>
-        <option value="">● 本机（默认 ~ 目录）</option>
+      <select value={hostBotId} disabled={toolBusy || busy} onchange={(event) => changeDevice(event.currentTarget.value)}>
+        <option value="">{isAdmin ? '服务器本机' : '普通聊天分组'}</option>
+        {#if hostBotId && !selectedDevice}
+          <option value={hostBotId}>{initial?.host_name ?? '已绑定设备'} · {browsingHost ? '本机' : '不可用'}</option>
+        {/if}
         {#each remoteDevices as dev (dev.bot_id)}
           <option value={dev.bot_id}>
             {dev.online ? '● 在线' : '○ 离线'} · {dev.hostname ?? dev.display_name} (@{dev.username})
@@ -258,7 +237,7 @@
     </label>
   {/if}
 
-  {#if browsingHost || selectedDevice?.online}
+  {#if canBrowse}
     <div class="remote-browser">
       <div class="remote-browser-head">
         <span class="remote-path" title={fsData?.path || '~'}>
@@ -272,7 +251,7 @@
             </button>
           {/if}
           {#if fsData?.path}
-            <button type="button" class="button primary compact" disabled={toolBusy} onclick={() => applyPath(fsData!.path)}>
+            <button type="button" class="button primary compact" disabled={toolBusy || fsLoading} onclick={() => applyPath(fsData!.path)}>
               <Check size={12} /> 选当前目录
             </button>
           {/if}
@@ -333,10 +312,15 @@
       {#if fsLoading}
         <div class="remote-browser-empty"><span class="spinner"></span> 正在读取目录…</div>
       {:else if fsError}
-        <div class="remote-browser-empty danger-text">{fsError}</div>
+        <div class="remote-browser-empty danger-text" role="alert">{fsError}
+          <button class="button quiet compact" type="button" onclick={() => void browse()}>返回根目录</button>
+        </div>
       {:else if fsData?.entries.length}
+        <div class="fs-toolbar">
+          <input type="search" aria-label="筛选子目录" placeholder="筛选子目录" bind:value={filter} onkeydown={(e) => { if (e.key === 'Enter') e.preventDefault() }} />
+        </div>
         <div class="remote-browser-list">
-          {#each fsData.entries as item (item.path)}
+          {#each entries as item (item.name)}
             <div class="remote-dir-row" class:selected={workDir === item.path}>
               <button type="button" class="remote-dir-pick" onclick={() => applyPath(item.path)}
                 ondblclick={() => void browse(item.path)} title={`单击选中，双击进入 ${item.path}`}>
@@ -355,14 +339,18 @@
                 <ChevronRight size={14} />
               </button>
             </div>
+          {:else}
+            <div class="remote-browser-empty">没有匹配的目录</div>
           {/each}
         </div>
       {:else}
         <div class="remote-browser-empty">当前目录下暂无子文件夹</div>
       {/if}
     </div>
-  {:else if selectedDevice}
-    <p class="muted">设备「{selectedDevice.hostname ?? selectedDevice.display_name}」当前离线，无法浏览目录；请切换回本机或等待设备上线。</p>
+  {:else if browsingHost}
+    <p class="muted" role="status">本机目录由管理员绑定。你可以创建普通分组或选择自己管理的远程设备。</p>
+  {:else}
+    <p class="muted" role="status">设备「{selectedDevice?.hostname ?? selectedDevice?.display_name ?? initial?.host_name ?? '未知设备'}」当前离线。重新连接后会自动加载目录。</p>
   {/if}
 
   <div class="selected-dir-bar">
@@ -373,7 +361,7 @@
         <X size={13} />
       </button>
     {:else}
-      <span class="muted">单击上方文件夹选中目录，或点「选当前目录」（留空则创建普通聊天分组）</span>
+      <span class="muted">{canBrowse ? '单击文件夹或点「选当前目录」，留空则创建普通聊天分组' : '未绑定执行目录'}</span>
     {/if}
   </div>
 
@@ -398,6 +386,6 @@
       </button>
     {/if}
     <button type="button" class="button quiet" onclick={close}>取消</button>
-    <button type="submit" class="button primary" disabled={busy || toolBusy}>{initial ? '保存设置' : '添加文件夹'}</button>
+    <button type="submit" class="button primary" disabled={busy || toolBusy || (!canBrowse && hostBotId !== initial?.host_bot_id)}>{initial ? '保存设置' : '添加文件夹'}</button>
   </div>
 </form>

@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { eq, inArray, or } from 'drizzle-orm'
-import { botCreateSchema, botPatchSchema, fsCloneSchema, fsDeleteSchema, fsMkdirSchema, providerCreateSchema, providerDiscoverySchema, providerPatchSchema } from '@chiorim/shared'
-import type { Bot, BridgeDevice, Provider, User } from '@chiorim/shared'
+import { botCreateSchema, botPatchSchema, fsCloneSchema, fsDeleteSchema, fsMkdirSchema, localDriverSchema, providerCreateSchema, providerDiscoverySchema, providerPatchSchema } from '@chiorim/shared'
+import type { Bot, Provider, User } from '@chiorim/shared'
 import { adminOnly } from './auth.js'
 import { publicUser } from './chat.js'
-import { bots, botSessions, channelMembers, channels, messages, providers, users } from './db.js'
+import { bots, botSessions, channelMembers, channels, messages, providers, users, workspaces } from './db.js'
 import type { BotRow, ProviderRow } from './db.js'
 import { body, fail } from './errors.js'
+import { requireUploadedImage } from './upload-access.js'
 import { providerError, testProvider } from './providers.js'
 import { randomHex, sha256 } from './security.js'
 import type { App, Services } from './app.js'
@@ -41,6 +42,11 @@ export function registerManagement(app: App, services: Services, chatRoutes: Ret
     const { api_key, models, ...input } = await body(c, providerPatchSchema)
     adminOnly(c.get('user'))
     const current = providerRow(c.req.param('id'))
+    const endpointChanged = (input.type !== undefined && input.type !== current.type) ||
+      (input.base_url !== undefined && input.base_url.replace(/\/+$/, '') !== current.base_url.replace(/\/+$/, ''))
+    if (current.api_key_enc && endpointChanged && api_key === undefined) {
+      fail(400, 'PROVIDER_KEY_REQUIRED', '服务地址或接口类型已变更，请重新填写密钥或明确清除旧密钥。')
+    }
     const patch = {
       ...input, ...(api_key !== undefined ? { api_key_enc: secret.encrypt(api_key) } : {}),
       ...(models !== undefined ? { models_json: models } : {}),
@@ -92,10 +98,9 @@ export function registerManagement(app: App, services: Services, chatRoutes: Ret
   function credentials(request: { url: string; header(name: string): string | undefined }, token: string, driver: BotRow['driver_hint'], username: string) {
     let origin = bridgePublicUrl
     if (!origin) {
-      const parsed = new URL(request.url)
-      const proto = request.header('X-Forwarded-Proto')?.split(',')[0]?.trim() || parsed.protocol.replace(/:$/, '')
-      const host = request.header('X-Forwarded-Host')?.split(',')[0]?.trim() || request.header('Host')?.trim() || parsed.host
-      origin = `${proto === 'https' ? 'wss' : 'ws'}://${host}`
+      const base = services.publicOrigin(new URL(request.url).origin,
+        request.header('X-Forwarded-Host'), request.header('X-Forwarded-Proto'))
+      origin = services.secureCookies ? 'wss://' + new URL(base).host : base.replace(/^http/, 'ws')
     }
     if (driver === 'hermes') {
       const httpOrigin = origin.replace(/^ws:/, 'http:').replace(/^wss:/, 'https:')
@@ -107,8 +112,14 @@ export function registerManagement(app: App, services: Services, chatRoutes: Ret
     return { bot_token: token, connect_command: `chior-bridge add --url ${quote(origin)} --token ${quote(token)} --driver ${quote(driver ?? 'codex')} --name ${quote(username)}` }
   }
 
-  app.get('/api/local-agents/status', c => c.json(localRunner.status()))
-  app.get('/api/host/fs', c => c.json(localRunner.listFs(c.req.query('path') || undefined, null, true)))
+  app.get('/api/local-agents/status', c => {
+    adminOnly(c.get('user'))
+    return c.json(localRunner.status())
+  })
+  app.get('/api/host/fs', c => {
+    adminOnly(c.get('user'))
+    return c.json(localRunner.listFs(c.req.query('path') || undefined, null, true))
+  })
   app.post('/api/host/fs/mkdir', async c => {
     adminOnly(c.get('user'))
     const { path, name } = await body(c, fsMkdirSchema)
@@ -126,28 +137,7 @@ export function registerManagement(app: App, services: Services, chatRoutes: Ret
     return c.json(await localRunner.cloneRepo(path, repo, dir_name), 201)
   })
 
-  app.get('/api/bridges', c => {
-    const rows = db.select({ bot: bots, user: users }).from(bots)
-      .innerJoin(users, eq(bots.user_id, users.id))
-      .where(inArray(bots.mode, ['bridge', 'local']))
-      .orderBy(bots.created_at)
-      .all()
-      .filter(({ user, bot }) => !user.disabled && (bot.mode === 'bridge' || localRunner.enabled))
-    const devices: BridgeDevice[] = rows.map(({ bot, user }) => {
-      const live = realtime.runtime(user.id)
-      return {
-        bot_id: user.id,
-        username: user.username,
-        display_name: user.display_name,
-        online: Boolean(live),
-        hostname: live?.hostname ?? bot.runtime_meta_json?.hostname ?? null,
-        driver: live?.driver ?? bot.driver_hint ?? null,
-        cwd: live?.cwd ?? bot.runtime_meta_json?.cwd ?? bot.local_cwd ?? null,
-        allowed_roots: live?.allowed_roots ?? (live?.cwd ? [live.cwd] : []),
-      }
-    })
-    return c.json(devices)
-  })
+  app.get('/api/bridges', c => c.json(realtime.executionDevices().map(row => row.device)))
   app.get('/api/bridges/:botId/fs', async c => {
     const botId = c.req.param('botId')
     const bot = db.select({ bot: bots, user: users }).from(bots)
@@ -156,20 +146,28 @@ export function registerManagement(app: App, services: Services, chatRoutes: Ret
     if (!bot || (bot.bot.mode !== 'bridge' && bot.bot.mode !== 'local') || bot.user.disabled) {
       fail(404, 'BOT_NOT_FOUND', 'Bridge device not found')
     }
+    if (!c.get('user').is_admin && (bot.bot.mode !== 'bridge' || bot.bot.owner_id !== c.get('user').id)) {
+      fail(403, 'DEVICE_OWNER_REQUIRED', '仅管理员或设备所有者可以选择目录。')
+    }
     const result = await realtime.listBridgeFs(botId, c.req.query('path') || undefined)
     return c.json(result)
   })
+  function validateLocal(settings: { driver_hint?: string | null; local_cwd?: string | null }) {
+    if (settings.driver_hint && !localDriverSchema.safeParse(settings.driver_hint).success) {
+      fail(400, 'INVALID_BOT', 'Unsupported local driver. Choose: ' + localDriverSchema.options.join(', '))
+    }
+    if (settings.local_cwd) localRunner.resolveDir(settings.local_cwd)
+  }
+
   app.get('/api/bots', c => c.json(db.select().from(bots).orderBy(bots.created_at).all().map(botDto)))
   app.post('/api/bots', async c => {
     const { display_name, username, avatar_url, bio, channel_ids, disabled, ...input } = await body(c, botCreateSchema)
     const owner = c.get('user')
+    requireUploadedImage(db, owner.id, avatar_url)
     if (input.mode === 'local') {
       adminOnly(owner)
       if (!localRunner.enabled) fail(400, 'LOCAL_AGENT_DISABLED', 'Local agent execution is disabled on this server')
-      if (input.driver_hint === 'custom' || input.driver_hint === 'hermes') {
-        fail(400, 'INVALID_BOT', 'Local direct mode supports codex, claude-code, and antigravity only; use Hermes native integration for Hermes')
-      }
-      if (input.local_cwd) localRunner.resolveDir(input.local_cwd)
+      validateLocal(input)
     }
     const token = input.mode === 'bridge' ? `chior_bot_${randomHex()}` : undefined
     const { bot, joined } = db.transaction(() => {
@@ -201,12 +199,12 @@ export function registerManagement(app: App, services: Services, chatRoutes: Ret
   app.patch('/api/bots/:id', async c => {
     const { avatar_url, display_name, bio, disabled, ...settings } = await body(c, botPatchSchema)
     const bot = manageBot(c.req.param('id'), c.get('user'))
+    if (avatar_url && avatar_url !== db.select({ avatar: users.avatar_url }).from(users).where(eq(users.id, bot.user_id)).get()?.avatar) {
+      requireUploadedImage(db, c.get('user').id, avatar_url)
+    }
     if (bot.mode === 'local') {
       adminOnly(c.get('user'))
-      if (settings.driver_hint === 'custom' || settings.driver_hint === 'hermes') {
-        fail(400, 'INVALID_BOT', 'Local direct mode supports codex, claude-code, and antigravity only')
-      }
-      if (settings.local_cwd) localRunner.resolveDir(settings.local_cwd)
+      validateLocal(settings)
     }
     if (settings.provider_id) providerRow(settings.provider_id)
     const profile = Object.fromEntries(Object.entries({ avatar_url, display_name, bio, disabled }).filter(([, value]) => value !== undefined))
@@ -215,6 +213,9 @@ export function registerManagement(app: App, services: Services, chatRoutes: Ret
       return Object.keys(settings).length
         ? db.update(bots).set(settings).where(eq(bots.user_id, bot.user_id)).returning().get() : bot
     })
+    if (bot.mode === 'local' && updated.driver_hint !== bot.driver_hint) {
+      engine.resetSessions(bot.user_id)
+    }
     if (disabled === true) {
       engine.cancelBot(bot.user_id)
       realtime.closeBridge(bot.user_id, 'Bot was disabled')
@@ -235,6 +236,10 @@ export function registerManagement(app: App, services: Services, chatRoutes: Ret
   app.delete('/api/bots/:id', c => {
     const bot = manageBot(c.req.param('id'), c.get('user'))
     const purge = c.req.query('purge') === 'true'
+    // ON DELETE SET NULL must not turn a remote project into a local one.
+    if (purge && db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.host_bot_id, bot.user_id)).get()) {
+      fail(409, 'DEVICE_IN_USE', '此设备仍绑定项目，请先更换项目设备或解除绑定。')
+    }
     const joined = chat.visible(bot.user_id)
     const dms = joined.filter(room => room.type === 'dm').map(room => ({ id: room.id, members: chat.memberIds(room.id) }))
     const dmIds = new Set(dms.map(room => room.id))

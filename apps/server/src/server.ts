@@ -43,6 +43,7 @@ export function createChiorServer(options: ServerOptions = {}): ChiorServer {
     }
   })
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 })
+  const handshakes = new Map<string, WebSocket>()
   const lastSeen = new Map<WebSocket, number>()
   let closing = false
 
@@ -63,14 +64,13 @@ export function createChiorServer(options: ServerOptions = {}): ChiorServer {
     let url: URL
     try { url = new URL(request.url ?? '', `http://${request.headers.host ?? 'localhost'}`) }
     catch { return reject(socket, '400 Bad Request') }
+    if (url.pathname === '/ws/client' || url.pathname === '/ws/terminal') {
+      const host = request.headers['x-forwarded-host']
+      const proto = request.headers['x-forwarded-proto']
+      if (!allowedOrigin(request.headers.origin, url.origin, typeof host === 'string' ? host : undefined,
+        typeof proto === 'string' ? proto : undefined)) return reject(socket, '403 Forbidden')
+    }
     if (url.pathname === '/ws/client') {
-      // A TLS-terminating proxy forwards the same Host and an HTTPS Origin.
-      const origin = request.headers.origin
-      const fwdHost = typeof request.headers['x-forwarded-host'] === 'string' ? request.headers['x-forwarded-host'] : undefined
-      const fwdProto = typeof request.headers['x-forwarded-proto'] === 'string' ? request.headers['x-forwarded-proto'].split(',')[0]?.trim() : undefined
-      if (!allowedOrigin(origin, url.origin, fwdHost, fwdProto) && !allowedOrigin(origin, url.origin.replace(/^http:/, 'https:'), fwdHost, fwdProto)) {
-        return reject(socket, '403 Forbidden')
-      }
       const token = cookieToken(request)
       const auth = identity(token) ?? identity(url.searchParams.get('token') ?? undefined)
       if (!auth) return reject(socket, '401 Unauthorized')
@@ -126,24 +126,22 @@ export function createChiorServer(options: ServerOptions = {}): ChiorServer {
       return
     }
     if (url.pathname === '/ws/bridge') {
-      const auth = botIdentity(bearer(request.headers.authorization))
+      const credential = bearer(request.headers.authorization)
+      const auth = botIdentity(credential)
       if (!auth || auth.bot.mode !== 'bridge') return reject(socket, '401 Unauthorized')
       const { user } = auth
       if (user.disabled) return reject(socket, '403 Forbidden')
       wss.handleUpgrade(request, socket, head, ws => {
         track(ws)
-        const old = realtime.bridges.get(user.id)
-        if (old) {
-          realtime.detach(user.id, old)
-          engine.disconnect(old)
-          old.ws.close(4001, 'Replaced by a new Bridge connection')
-        }
+        // A half-open reconnect must not evict a healthy device or its active runs.
+        handshakes.get(user.id)?.close(4001, 'Replaced by a new Bridge connection')
+        handshakes.set(user.id, ws)
         const connection: BridgeConnection = { ws }
-        realtime.bridges.set(user.id, connection)
         const helloDeadline = setTimeout(() => ws.close(1008, 'Expected bridge.hello'), 10_000)
         ws.on('close', () => {
           clearTimeout(helloDeadline)
-          if (closing) return
+          if (handshakes.get(user.id) === ws) handshakes.delete(user.id)
+          if (closing || realtime.bridges.get(user.id) !== connection) return
           if (connection.runtime) opsLog.log('warn', 'bridge', `Device @${user.username} (${connection.runtime.hostname}) disconnected`)
           realtime.detach(user.id, connection)
           engine.disconnect(connection)
@@ -151,11 +149,25 @@ export function createChiorServer(options: ServerOptions = {}): ChiorServer {
         writeSocket(ws, { type: 'bridge.welcome', bot_id: user.id, username: user.username, display_name: user.display_name })
         ws.on('message', (raw, binary) => {
           touch(ws)
-          if (closing || realtime.bridges.get(user.id) !== connection) return
+          if (closing || ws.readyState !== ws.OPEN) return
+          if (connection.runtime && realtime.bridges.get(user.id) !== connection) return
           try {
             const event = parse(bridgeUpSchema, json(raw, binary))
             if (event.type === 'bridge.hello') {
+              if (connection.runtime || handshakes.get(user.id) !== ws) return ws.close(1008, 'Unexpected bridge.hello')
+              const current = botIdentity(credential)
+              if (current?.user.id !== user.id || current.user.disabled || current.bot.mode !== 'bridge') {
+                return ws.close(4001, 'Bridge credentials changed')
+              }
               clearTimeout(helloDeadline)
+              handshakes.delete(user.id)
+              const old = realtime.bridges.get(user.id)
+              if (old) {
+                realtime.detach(user.id, old)
+                engine.disconnect(old)
+                old.ws.close(4001, 'Replaced by a new Bridge connection')
+              }
+              realtime.bridges.set(user.id, connection)
               const { type: _, ...meta } = event
               realtime.hello(user.id, connection, meta)
               opsLog.log('info', 'bridge', `Device @${user.username} connected (${meta.driver} on ${meta.hostname})`)
@@ -163,16 +175,8 @@ export function createChiorServer(options: ServerOptions = {}): ChiorServer {
             } else if (connection.runtime && event.type === 'bridge.metrics') {
               const { type: _, ...metrics } = event
               realtime.setMetrics(user.id, metrics)
-            } else if (connection.runtime && event.type === 'fs.list.result') {
-              realtime.resolveBridgeFs(user.id, event)
-            } else if (connection.runtime && event.type === 'fs.tree.result') {
-              realtime.resolveBridgeTree(user.id, event)
-            } else if (connection.runtime && event.type === 'fs.read.result') {
-              realtime.resolveBridgeRead(user.id, event)
-            } else if (connection.runtime && event.type === 'git.exec.result') {
-              realtime.resolveBridgeGit(user.id, event)
-            } else if (connection.runtime && event.type === 'models.list.result') {
-              realtime.resolveBridgeModels(user.id, event)
+            } else if (connection.runtime && 'request_id' in event) {
+              realtime.receiveReply(connection, event)
             } else if (connection.runtime) {
               engine.bridgeEvent(connection, event)
             } else {
@@ -187,34 +191,32 @@ export function createChiorServer(options: ServerOptions = {}): ChiorServer {
       return
     }
     if (url.pathname === '/ws/terminal') {
-      const origin = request.headers.origin
-      const fwdHost = typeof request.headers['x-forwarded-host'] === 'string' ? request.headers['x-forwarded-host'] : undefined
-      const fwdProto = typeof request.headers['x-forwarded-proto'] === 'string' ? request.headers['x-forwarded-proto'].split(',')[0]?.trim() : undefined
-      if (!allowedOrigin(origin, url.origin, fwdHost, fwdProto) && !allowedOrigin(origin, url.origin.replace(/^http:/, 'https:'), fwdHost, fwdProto)) {
-        return reject(socket, '403 Forbidden')
-      }
       const token = cookieToken(request)
       const auth = identity(token) ?? identity(url.searchParams.get('token') ?? undefined)
       if (!auth) return reject(socket, '401 Unauthorized')
       if (auth.user.disabled || !localRunner.enabled) return reject(socket, '403 Forbidden')
       const channelId = url.searchParams.get('channel_id')
       if (!channelId) return reject(socket, '400 Bad Request')
-      let cwd: string
-      try {
-        const channel = chat.access(channelId, auth.user.id)
-        permissions.requirePerm(auth.user.id, channel, 'use_terminal')
-        const workDir = chat.effectiveWorkDir(channel)
-        if (!workDir) return reject(socket, '400 Bad Request')
-        cwd = localRunner.resolveDir(workDir)
-      } catch {
-        return reject(socket, '403 Forbidden')
+      const terminalCwd = () => {
+        if (closing) return
+        try {
+          const current = sessionById(auth.sessionId, false)
+          if (!current || current.user.disabled) return
+          const channel = chat.access(channelId, current.user.id)
+          permissions.requirePerm(current.user.id, channel, 'use_terminal')
+          if (channel.archived_at || chat.workspaceBridge(channel)) return
+          const workDir = chat.effectiveWorkDir(channel)
+          return workDir ? localRunner.resolveDir(workDir) : undefined
+        } catch { return undefined }
       }
+      const cwd = terminalCwd()
+      if (!cwd) return reject(socket, '403 Forbidden')
       const cols = Math.min(500, Math.max(20, Number(url.searchParams.get('cols')) || 100))
       const rows = Math.min(200, Math.max(5, Number(url.searchParams.get('rows')) || 28))
       wss.handleUpgrade(request, socket, head, ws => {
         track(ws)
         ws.on('message', () => touch(ws))
-        attachTerminal(ws, cwd, cols, rows)
+        attachTerminal(ws, cwd, cols, rows, () => terminalCwd() === cwd)
       })
       return
     }

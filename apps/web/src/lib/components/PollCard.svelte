@@ -24,7 +24,7 @@
     error = ''
     try {
       const msg = await votePoll(block.poll_id, index)
-      workspace.applyMessage(msg)
+      workspace.messages.applyMessage(msg)
     } catch (e) {
       error = errorText(e)
     } finally {
@@ -38,7 +38,7 @@
     error = ''
     try {
       const msg = await closePoll(block.poll_id)
-      workspace.applyMessage(msg)
+      workspace.messages.applyMessage(msg)
     } catch (e) {
       error = errorText(e)
     } finally {

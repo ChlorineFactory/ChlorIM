@@ -12,3 +12,11 @@ docs
 *.tsbuildinfo
 apps/*/dist
 packages/*/dist
+**/node_modules
+**/.svelte-kit
+**/.env*
+**/.DS_Store
+**/*.tsbuildinfo
+**/__pycache__
+test-results
+playwright-report

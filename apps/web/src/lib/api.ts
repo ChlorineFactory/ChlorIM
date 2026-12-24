@@ -1,6 +1,6 @@
 import {
   apiErrorSchema, attachmentSchema, auditLogListSchema, automationListSchema, automationRunListSchema, automationRunSchema, automationSchema,
-  bookmarkListSchema, bookmarkSchema, bridgeDeviceListSchema,
+  bookmarkListSchema, bookmarkSchema,
   bridgeFsListSchema, channelFileListSchema, channelPermissionOverwriteListSchema, channelSchema, clearedSessionsResponseSchema,
   codeFileResponseSchema, codeTreeResponseSchema, fsActionResultSchema, gitCommitResponseSchema, gitDiffResponseSchema,
   gitStatusResponseSchema, imBridgeListSchema, imBridgeSchema, inboxItemListSchema, inboxItemSchema, localAgentStatusSchema,
@@ -10,15 +10,15 @@ import {
   pushVapidKeySchema, reactionToggleResponseSchema, readReceiptListSchema, roleListSchema, roleSchema,
   scheduledMessageListSchema, scheduledMessageSchema, searchHitListSchema,
   sessionListSchema, sessionResponseSchema, skillListSchema, skillSchema, slashCommandResponseSchema, stickerListSchema, stickerSchema,
-  systemVersionSchema, usageSummarySchema, webhookCreatedSchema, webhookListSchema,
+  steerResultSchema, systemVersionSchema, usageSummarySchema, webhookCreatedSchema, webhookListSchema,
 } from '@chiorim/shared'
 import type {
-  Attachment, AuditLog, Automation, AutomationRun, Bookmark, BridgeDevice, BridgeFsList, Channel, ChannelFile,
+  Attachment, AuditLog, Automation, AutomationRun, Bookmark, BridgeFsList, Channel, ChannelFile,
   ChannelPermission, ChannelPermissionOverwrite, CodeFileResponse, CodeTreeResponse, CreatedWebhook, GitCommitResponse,
   GitDiffResponse, GitStatusResponse, ImBridge, ImPlatform, InboxItem, LocalAgentStatus, Memory, Message, MessageEdit,
   MessageReminder, NotifyLevel, OpsLogEntry, OpsOverview, PolicyAction, PolicyRule, PushSubscriptionInfo, ReactionSummary,
   ReadReceipt, Role, ScheduledMessage, SearchHasFilter, SearchHit, SendMessageRequest, SessionInfo, SessionResponse, Skill,
-  SkillScope, SlashCommandResponse, Sticker, SystemVersion, UsageSummary, Webhook,
+  SkillScope, SlashCommandResponse, SteerSubmission, Sticker, SystemVersion, UsageSummary, Webhook,
 } from '@chiorim/shared'
 import { ZodError } from 'zod'
 import type { ZodType, ZodTypeDef } from 'zod'
@@ -40,6 +40,9 @@ const errors: Record<string, string> = {
   FILE_TOO_LARGE: '文件超过上传大小限制。',
   REQUEST_TOO_LARGE: '请求超过大小限制。',
   FORBIDDEN: '权限不足，无法执行此操作。',
+  DEVICE_OFFLINE: '设备已离线，请检查远程 Bridge 的连接。',
+  BRIDGE_TIMEOUT: '远程设备响应超时，请稍后重试。',
+  DEVICE_BUSY: '远程设备繁忙，请稍后重试。',
   BOT_DISABLED: '该 Bot 已停用。',
   LOCAL_AGENT_DISABLED: '当前服务器已关闭本机直连 Agent，请改用远程设备 Bridge 或联系管理员开启。',
 }
@@ -116,6 +119,10 @@ export const toggleReaction = (messageId: string, emoji: string): Promise<{ reac
 export const regenerateMessage = (messageId: string): Promise<Message> =>
   api(`/messages/${messageId}/regenerate`, messageSchema, 'POST')
 
+export const clientNonce = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+export const steerRun = (messageId: string, instruction: SteerSubmission) =>
+  api('/messages/' + messageId + '/steer', steerResultSchema, 'POST', instruction, AbortSignal.timeout(10_000))
+
 export const respondPrompt = (messageId: string, payload: { prompt_id?: string; value: string; label?: string }): Promise<Message> =>
   api(`/messages/${messageId}/respond`, messageSchema, 'POST', payload)
 
@@ -176,11 +183,10 @@ export const createWebhook = (channelId: string, name: string, avatar_url: strin
   api(`/channels/${channelId}/webhooks`, webhookCreatedSchema, 'POST', { name, avatar_url })
 export const deleteWebhook = (webhookId: string) => remove(`/webhooks/${webhookId}`)
 
-export const listBridgeDevices = (): Promise<BridgeDevice[]> => api('/bridges', bridgeDeviceListSchema)
 export const getLocalAgentStatus = (): Promise<LocalAgentStatus> => api('/local-agents/status', localAgentStatusSchema)
-export const listHostFs = (path?: string): Promise<BridgeFsList> => {
+export const listHostFs = (path?: string, signal?: AbortSignal): Promise<BridgeFsList> => {
   const query = path ? `?path=${encodeURIComponent(path)}` : ''
-  return api(`/host/fs${query}`, bridgeFsListSchema)
+  return api(`/host/fs${query}`, bridgeFsListSchema, 'GET', undefined, signal)
 }
 export const mkdirHostFs = (path: string, name: string) =>
   api('/host/fs/mkdir', fsActionResultSchema, 'POST', { path, name })
@@ -188,25 +194,25 @@ export const deleteHostFs = (path: string) =>
   api(`/host/fs?path=${encodeURIComponent(path)}`, okResponseSchema, 'DELETE')
 export const cloneHostRepo = (path: string, repo: string, dir_name?: string) =>
   api('/host/fs/clone', fsActionResultSchema, 'POST', { path, repo, ...(dir_name?.trim() ? { dir_name: dir_name.trim() } : {}) })
-export const listBridgeFs = (botId: string, path?: string): Promise<BridgeFsList> => {
+export const listBridgeFs = (botId: string, path?: string, signal?: AbortSignal): Promise<BridgeFsList> => {
   const query = path ? `?path=${encodeURIComponent(path)}` : ''
-  return api(`/bridges/${botId}/fs${query}`, bridgeFsListSchema)
+  return api(`/bridges/${botId}/fs${query}`, bridgeFsListSchema, 'GET', undefined, signal)
 }
 
-export const getCodeTree = (channelId: string, path?: string): Promise<CodeTreeResponse> => {
+export const getCodeTree = (channelId: string, path?: string, signal?: AbortSignal): Promise<CodeTreeResponse> => {
   const query = path ? `?path=${encodeURIComponent(path)}` : ''
-  return api(`/channels/${channelId}/code/tree${query}`, codeTreeResponseSchema)
+  return api(`/channels/${channelId}/code/tree${query}`, codeTreeResponseSchema, 'GET', undefined, signal)
 }
-export const getCodeFile = (channelId: string, path: string): Promise<CodeFileResponse> =>
-  api(`/channels/${channelId}/code/file?path=${encodeURIComponent(path)}`, codeFileResponseSchema)
-export const getGitStatus = (channelId: string): Promise<GitStatusResponse> =>
-  api(`/channels/${channelId}/git/status`, gitStatusResponseSchema)
-export const getGitDiff = (channelId: string, path?: string | null, staged = false): Promise<GitDiffResponse> => {
+export const getCodeFile = (channelId: string, path: string, signal?: AbortSignal): Promise<CodeFileResponse> =>
+  api(`/channels/${channelId}/code/file?path=${encodeURIComponent(path)}`, codeFileResponseSchema, 'GET', undefined, signal)
+export const getGitStatus = (channelId: string, signal?: AbortSignal): Promise<GitStatusResponse> =>
+  api(`/channels/${channelId}/git/status`, gitStatusResponseSchema, 'GET', undefined, signal)
+export const getGitDiff = (channelId: string, path?: string | null, staged = false, signal?: AbortSignal): Promise<GitDiffResponse> => {
   const query = new URLSearchParams()
   if (path) query.set('path', path)
   if (staged) query.set('staged', '1')
   const suffix = query.size ? `?${query}` : ''
-  return api(`/channels/${channelId}/git/diff${suffix}`, gitDiffResponseSchema)
+  return api(`/channels/${channelId}/git/diff${suffix}`, gitDiffResponseSchema, 'GET', undefined, signal)
 }
 export const stageGitFiles = (channelId: string, payload: { paths?: string[]; all?: boolean; unstage?: boolean }) =>
   api(`/channels/${channelId}/git/stage`, okResponseSchema, 'POST', payload)
@@ -251,7 +257,7 @@ export const runAutomationNow = (id: string): Promise<AutomationRun> =>
 export const listAutomationRuns = (id: string): Promise<AutomationRun[]> =>
   api(`/automations/${id}/runs`, automationRunListSchema)
 
-export const getOpsOverview = (): Promise<OpsOverview> => api('/admin/ops/overview', opsOverviewSchema)
+export const getOpsOverview = (signal?: AbortSignal): Promise<OpsOverview> => api('/admin/ops/overview', opsOverviewSchema, 'GET', undefined, signal)
 export const getOpsLogs = (limit = 100, category?: string): Promise<OpsLogEntry[]> => {
   const query = new URLSearchParams({ limit: String(limit) })
   if (category) query.set('category', category)
@@ -261,7 +267,10 @@ export const checkSystemVersion = (refresh = false): Promise<SystemVersion> =>
   api(`/admin/system/version${refresh ? '?refresh=1' : ''}`, systemVersionSchema)
 export async function downloadSystemBackup() {
   const resp = await fetch('/api/admin/system/backup', { method: 'POST', credentials: 'same-origin' })
-  if (!resp.ok) throw new ApiFailure(resp.status, `备份下载失败（${resp.status}）`)
+  if (!resp.ok) {
+    const failure = apiErrorSchema.safeParse(await resp.json().catch(() => null))
+    throw new ApiFailure(resp.status, failure.success ? failure.data.error.message : '备份下载失败（' + resp.status + '）')
+  }
   const blob = await resp.blob()
   const disposition = resp.headers.get('Content-Disposition') ?? ''
   const match = /filename="([^"]+)"/.exec(disposition)

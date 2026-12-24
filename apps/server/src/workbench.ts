@@ -1,7 +1,7 @@
+import { childEnvironment } from '@chiorim/shared/cli'
 import { execFile } from 'node:child_process'
 import { lstatSync, openSync, readSync, closeSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { eq } from 'drizzle-orm'
 import {
   gitCheckoutSchema, gitCommitSchema, gitDiscardSchema, gitStageSchema,
 } from '@chiorim/shared'
@@ -9,8 +9,6 @@ import type {
   CodeFileResponse, CodeTreeEntry, CodeTreeResponse, GitDiffResponse, GitFileStatus, GitStatusResponse, User,
 } from '@chiorim/shared'
 import type { App, Services } from './app.js'
-import { adminOnly } from './auth.js'
-import { bots, workspaces } from './db.js'
 import { ApiFailure, body, fail } from './errors.js'
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.pnpm-store', '.svelte-kit', '__pycache__', '.DS_Store', '.Trash'])
@@ -71,7 +69,7 @@ function runGit(
       cwd,
       timeout: timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', ...extraEnv },
+      env: { ...childEnvironment(), GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', ...extraEnv },
     }, (error, stdout, stderr) => {
       if (error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
         rejectGit(new ApiFailure(500, 'GIT_UNAVAILABLE', 'git is not installed on this server'))
@@ -81,6 +79,32 @@ function runGit(
       resolveGit({ code, stdout: stdout ?? '', stderr: stderr ?? '' })
     })
   })
+}
+
+async function localRepo(cwd: string) {
+  const top = await runGit(cwd, ['rev-parse', '--show-toplevel'])
+  if (top.code !== 0 || !top.stdout.trim()) return null
+  const root = realpathSync(top.stdout.replace(/\r?\n$/, ''))
+  const scope = toPosix(relative(root, cwd))
+  return { root, scope: scope || '.', prefix: scope ? scope + '/' : '' }
+}
+
+async function requireRepo(cwd: string) {
+  const repo = await localRepo(cwd)
+  if (!repo) fail(400, 'NOT_A_GIT_REPO', 'Directory is not a Git repository')
+  return repo
+}
+
+function checkGitPath(path: string, prefix: string) {
+  if (!path.startsWith(prefix)) fail(403, 'PATH_OUTSIDE_ROOT', 'File is outside the channel workspace')
+  if (path.includes('\0') || path.includes('\\') || path.split('/').some(part => !part || part === '.' || part === '..')) {
+    fail(400, 'INVALID_PATH', 'Invalid Git path')
+  }
+}
+
+async function isUntracked(root: string, path: string) {
+  const result = await runGit(root, ['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', path])
+  return result.code === 0 && result.stdout.split('\0').includes(path)
 }
 
 export function parseGitPorcelainV2(raw: string): {
@@ -180,7 +204,7 @@ function readLocalFile(filePath: string, maxBytes = MAX_FILE_BYTES) {
   }
 }
 
-export function registerWorkbench(app: App, { db, chat, realtime, localRunner, permissions, audit }: Services) {
+export function registerWorkbench(app: App, { chat, realtime, localRunner, permissions, audit }: Services) {
   function resolveTarget(channelId: string, user: User):
     | { kind: 'local'; rootReal: string; rootDisplay: string }
     | { kind: 'bridge'; botId: string; rootDisplay: string } {
@@ -188,15 +212,8 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner, p
     permissions.requirePerm(user.id, channel, 'use_workbench', '你没有权限访问此频道的代码工作台')
     const effective = chat.effectiveWorkDir(channel)
     if (!effective) fail(400, 'NO_WORK_DIR', 'This channel is not bound to a folder')
-    const ws = channel.workspace_id
-      ? db.select().from(workspaces).where(eq(workspaces.id, channel.workspace_id)).get()
-      : undefined
-    if (ws?.host_bot_id) {
-      const bot = db.select().from(bots).where(eq(bots.user_id, ws.host_bot_id)).get()
-      if (bot?.mode === 'bridge') {
-        return { kind: 'bridge', botId: ws.host_bot_id, rootDisplay: effective }
-      }
-    }
+    const botId = chat.workspaceBridge(channel)
+    if (botId) return { kind: 'bridge', botId, rootDisplay: effective }
     if (!localRunner.enabled) fail(403, 'LOCAL_AGENT_DISABLED', 'Local filesystem access is disabled on this server')
     const rootReal = localRunner.resolveDir(effective)
     return { kind: 'local', rootReal, rootDisplay: rootReal }
@@ -221,11 +238,10 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner, p
       if (normalizedRel.includes('..') || normalizedRel.includes('\0')) fail(400, 'INVALID_PATH', 'Invalid relative path')
       const remotePath = normalizedRel ? `${target.rootDisplay.replace(/\/+$/, '')}/${normalizedRel}` : target.rootDisplay
       const res = await realtime.listBridgeTree(target.botId, remotePath)
-      const rootClean = target.rootDisplay.replace(/\/+$/, '')
       const entries: CodeTreeEntry[] = res.entries.map(item => ({
         name: item.name,
         path: item.path,
-        rel_path: item.path.startsWith(rootClean + '/') ? item.path.slice(rootClean.length + 1) : item.name,
+        rel_path: normalizedRel ? normalizedRel + '/' + item.name : item.name,
         kind: item.kind,
         size: item.size,
       }))
@@ -334,6 +350,7 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner, p
       const payload: GitStatusResponse = {
         is_repo: true,
         root: target.rootDisplay,
+        channel_prefix: res.channel_prefix,
         ...parsed,
         clean: parsed.files.length === 0,
         branches: parsed.branch ? [parsed.branch] : [],
@@ -341,8 +358,8 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner, p
       return c.json(payload)
     }
 
-    const top = await runGit(target.rootReal, ['rev-parse', '--show-toplevel'])
-    if (top.code !== 0 || !top.stdout.trim()) {
+    const repo = await localRepo(target.rootReal)
+    if (!repo) {
       const empty: GitStatusResponse = {
         is_repo: false, root: target.rootReal, branch: null, upstream: null,
         ahead: 0, behind: 0, clean: true, files: [], branches: [],
@@ -350,16 +367,18 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner, p
       return c.json(empty)
     }
     const [statusRes, branchRes] = await Promise.all([
-      runGit(target.rootReal, ['status', '--porcelain=v2', '--branch', '-uall']),
+      runGit(repo.root, ['-c', 'core.quotePath=false', '--literal-pathspecs', 'status', '--porcelain=v2', '--branch', '-uall', '--', repo.scope]),
       runGit(target.rootReal, ['branch', '--format=%(refname:short)']),
     ])
+    if (statusRes.code !== 0) fail(400, 'GIT_ERROR', 'Could not read Git status')
     const parsed = parseGitPorcelainV2(statusRes.stdout)
     const branches = branchRes.code === 0
       ? branchRes.stdout.split(/\r?\n/).map(b => b.trim()).filter(Boolean).slice(0, 100)
       : []
     const payload: GitStatusResponse = {
       is_repo: true,
-      root: top.stdout.trim(),
+      root: repo.root,
+      channel_prefix: repo.prefix,
       ...parsed,
       clean: parsed.files.length === 0,
       branches,
@@ -377,6 +396,7 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner, p
 
     if (target.kind === 'bridge') {
       const res = await realtime.execBridgeGit(target.botId, target.rootDisplay, 'diff', filePath ?? undefined, staged)
+      if (!res.ok) fail(400, 'GIT_ERROR', 'Could not read diff on the remote device')
       const truncated = res.stdout.length > MAX_DIFF_BYTES
       const payload: GitDiffResponse = {
         path: filePath, staged,
@@ -386,29 +406,32 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner, p
       return c.json(payload)
     }
 
-    const top = await runGit(target.rootReal, ['rev-parse', '--show-toplevel'])
-    if (top.code !== 0 || !top.stdout.trim()) fail(400, 'NOT_A_GIT_REPO', 'Directory is not a Git repository')
-    const repoRoot = top.stdout.trim()
-    const args = ['diff', '--no-color']
+    const { root: repoRoot, prefix, scope } = await requireRepo(target.rootReal)
+    if (filePath) checkGitPath(filePath, prefix)
+    const args = ['-c', 'core.quotePath=false', '--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv']
     if (staged) args.push('--cached')
-    if (filePath) args.push('--', filePath)
+    args.push('--', filePath ?? scope)
     const diffRes = await runGit(repoRoot, args)
+    if (diffRes.code !== 0) fail(400, 'GIT_ERROR', 'Could not read Git diff')
     let diff = diffRes.stdout
+    let previewTruncated = false
 
     // Provide a readable unified diff preview for untracked new files.
     if (!diff && !staged && filePath) {
       try {
-        const candidate = resolveInsideRoot(realpathSync(repoRoot), filePath)
+        if (!await isUntracked(repoRoot, filePath)) return c.json({ path: filePath, staged, diff, truncated: false })
+        const candidate = resolveInsideRoot(target.rootReal, filePath.slice(prefix.length))
         const file = readLocalFile(candidate, 128 * 1024)
         if (file.binary) {
           diff = `--- /dev/null\n+++ b/${filePath}\n@@ -0,0 +1 @@\n+[Binary file, ${file.size} bytes]\n`
         } else {
-          const lines = file.content.split('\n')
+          previewTruncated = file.truncated
+          const lines = file.content.replace(/\n$/, '').split('\n')
           diff = `--- /dev/null\n+++ b/${filePath}\n@@ -0,0 +1,${lines.length} @@\n${lines.map(l => '+' + l).join('\n')}\n`
         }
       } catch { /* Ignore */ }
     }
-    const truncated = diff.length > MAX_DIFF_BYTES
+    const truncated = previewTruncated || diff.length > MAX_DIFF_BYTES
     const payload: GitDiffResponse = {
       path: filePath,
       staged,
@@ -421,23 +444,13 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner, p
   app.post('/api/channels/:id/git/stage', async c => {
     const target = requireLocalWrite(c.req.param('id'), c.get('user'))
     const input = await body(c, gitStageSchema)
-    const top = await runGit(target.rootReal, ['rev-parse', '--show-toplevel'])
-    if (top.code !== 0 || !top.stdout.trim()) fail(400, 'NOT_A_GIT_REPO', 'Directory is not a Git repository')
-    const repoRoot = top.stdout.trim()
-
-    if (input.unstage) {
-      const args = input.all || !input.paths?.length
-        ? ['reset', 'HEAD']
-        : ['reset', 'HEAD', '--', ...input.paths]
-      const res = await runGit(repoRoot, args)
-      if (res.code !== 0) fail(400, 'GIT_ERROR', res.stderr.trim() || 'Failed to unstage changes')
-    } else {
-      const args = input.all || !input.paths?.length
-        ? ['add', '-A']
-        : ['add', '--', ...input.paths]
-      const res = await runGit(repoRoot, args)
-      if (res.code !== 0) fail(400, 'GIT_ERROR', res.stderr.trim() || 'Failed to stage changes')
-    }
+    const { root, prefix, scope } = await requireRepo(target.rootReal)
+    if (!input.all && !input.paths?.length) fail(400, 'INVALID_PATH', 'Select paths or explicitly request all changes')
+    for (const path of input.paths ?? []) checkGitPath(path, prefix)
+    const paths = input.all ? [scope] : input.paths!
+    const operation = input.unstage ? ['reset', 'HEAD'] : ['add', '-A']
+    const res = await runGit(root, ['--literal-pathspecs', ...operation, '--', ...paths])
+    if (res.code !== 0) fail(400, 'GIT_ERROR', res.stderr.trim() || 'Failed to update staged changes')
     return c.json({ ok: true as const })
   })
 
@@ -445,11 +458,16 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner, p
     const user = c.get('user')
     const target = requireLocalWrite(c.req.param('id'), user)
     const input = await body(c, gitCommitSchema)
-    const top = await runGit(target.rootReal, ['rev-parse', '--show-toplevel'])
-    if (top.code !== 0 || !top.stdout.trim()) fail(400, 'NOT_A_GIT_REPO', 'Directory is not a Git repository')
-    const repoRoot = top.stdout.trim()
+    const { root: repoRoot, prefix, scope } = await requireRepo(target.rootReal)
+    // A commit uses the entire index. Don't silently commit staged changes hidden from this channel.
+    if (prefix) {
+      const staged = await runGit(repoRoot, ['diff', '--cached', '--name-only', '--no-renames', '-z'])
+      if (staged.code !== 0 || staged.stdout.split('\0').some(path => path && !path.startsWith(prefix))) {
+        fail(409, 'OUTSIDE_STAGED_CHANGES', '请从仓库根目录处理频道目录外的暂存改动后再提交。')
+      }
+    }
     if (input.stage_all) {
-      const addRes = await runGit(repoRoot, ['add', '-A'])
+      const addRes = await runGit(repoRoot, ['--literal-pathspecs', 'add', '-A', '--', scope])
       if (addRes.code !== 0) fail(400, 'GIT_ERROR', addRes.stderr.trim() || 'git add failed')
     }
     const authorName = user.display_name || user.username
@@ -472,9 +490,7 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner, p
   app.post('/api/channels/:id/git/checkout', async c => {
     const target = requireLocalWrite(c.req.param('id'), c.get('user'))
     const input = await body(c, gitCheckoutSchema)
-    const top = await runGit(target.rootReal, ['rev-parse', '--show-toplevel'])
-    if (top.code !== 0 || !top.stdout.trim()) fail(400, 'NOT_A_GIT_REPO', 'Directory is not a Git repository')
-    const repoRoot = top.stdout.trim()
+    const { root: repoRoot } = await requireRepo(target.rootReal)
     const args = input.create ? ['checkout', '-b', input.branch] : ['checkout', input.branch]
     const res = await runGit(repoRoot, args)
     if (res.code !== 0) fail(400, 'GIT_CHECKOUT_FAILED', (res.stderr || res.stdout).trim().slice(0, 500) || 'Failed to switch branch')
@@ -485,24 +501,19 @@ export function registerWorkbench(app: App, { db, chat, realtime, localRunner, p
   app.post('/api/channels/:id/git/discard', async c => {
     const target = requireLocalWrite(c.req.param('id'), c.get('user'))
     const input = await body(c, gitDiscardSchema)
-    if (input.path.includes('\0') || input.path.startsWith('-') || input.path.includes('..')) {
-      fail(400, 'INVALID_PATH', 'Invalid file path')
-    }
-    const top = await runGit(target.rootReal, ['rev-parse', '--show-toplevel'])
-    if (top.code !== 0 || !top.stdout.trim()) fail(400, 'NOT_A_GIT_REPO', 'Directory is not a Git repository')
-    const repoRoot = realpathSync(top.stdout.trim())
-
-    // Check whether the file is tracked or untracked.
-    const tracked = await runGit(repoRoot, ['ls-files', '--error-unmatch', '--', input.path])
-    if (tracked.code === 0) {
-      const res = await runGit(repoRoot, ['checkout', '--', input.path])
+    const { root, prefix } = await requireRepo(target.rootReal)
+    checkGitPath(input.path, prefix)
+    const tracked = await runGit(root, ['--literal-pathspecs', 'ls-files', '-z', '--', input.path])
+    if (tracked.code === 0 && tracked.stdout.split('\0').includes(input.path)) {
+      const res = await runGit(root, ['--literal-pathspecs', 'checkout', '--', input.path])
       if (res.code !== 0) fail(400, 'GIT_ERROR', res.stderr.trim() || 'Failed to discard file changes')
     } else {
-      const candidate = resolve(repoRoot, input.path)
-      if (!isWithin(candidate, repoRoot) || candidate === repoRoot) fail(403, 'PATH_OUTSIDE_ROOT', 'Path escapes repository root')
-      const stat = lstatSync(candidate)
-      if (stat.isSymbolicLink()) fail(400, 'INVALID_PATH', 'Refusing to delete symbolic link')
-      rmSync(candidate, { recursive: true, force: false })
+      if (!await isUntracked(root, input.path)) fail(400, 'INVALID_PATH', 'Expected an untracked file')
+      const candidate = resolve(root, input.path)
+      if (!isWithin(realpathSync(dirname(candidate)), target.rootReal) || !lstatSync(candidate).isFile()) {
+        fail(400, 'INVALID_PATH', 'Refusing to delete non-regular file or path outside workspace')
+      }
+      rmSync(candidate)
     }
     audit.record(c.get('user').id, 'git.discard', 'channel', c.req.param('id'), `Git 丢弃文件改动: ${input.path}`)
     return c.json({ ok: true as const })

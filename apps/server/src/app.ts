@@ -1,10 +1,12 @@
 import { resolve } from 'node:path'
+import { externalOrigin, originPolicy, publicUrl } from './origin.js'
 import { fileURLToPath } from 'node:url'
 import { getCookie, setCookie } from 'hono/cookie'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
 import type { Context } from 'hono'
+import { CHIORIM_VERSION } from '@chiorim/shared'
 import type { User } from '@chiorim/shared'
 import { createAutomationService } from './automation.js'
 import type { AutomationService } from './automation.js'
@@ -52,6 +54,7 @@ export type ServerOptions = {
   database?: string
   appSecret?: string
   corsOrigins?: string[]
+  trustProxy?: boolean
   secureCookies?: boolean
   uploadLimit?: number
   bridgePublicUrl?: string
@@ -79,6 +82,7 @@ export type Services = OpenDatabase & {
   secret: ReturnType<typeof createSecretBox>
   dataDir: string
   secureCookies: boolean
+  publicOrigin(self: string, host?: string, proto?: string): string
   limits: ReturnType<typeof createRateLimits>
   bridgePublicUrl?: string
 }
@@ -91,7 +95,7 @@ type ChiorApp = Services & ReturnType<typeof createIdentity> & {
 function createServices(options: ServerOptions): Services {
   const dataDir = resolve(options.dataDir ?? 'data')
   const secret = createSecretBox(loadSecret(dataDir, options.appSecret))
-  const { db, sqlite } = openDatabase(options.database ?? resolve(dataDir, 'chiorim.db'))
+  const { db, sqlite } = openDatabase(options.database ?? resolve(dataDir, 'chiorim.db'), secret)
   const localRunner = createLocalRunner(options.localAgent)
   const opsLog = createOpsLog()
   const audit = createAuditService(db)
@@ -107,28 +111,24 @@ function createServices(options: ServerOptions): Services {
   chat.setOnMessageCreated(row => richIm.unfurlMessageLinks(row))
   const engine = createEngine(db, chat, realtime, secret, dataDir, localRunner, opsLog, governance, push, permissions, inbox)
   const automation = createAutomationService({ db, chat, engine, opsLog })
-  const imBridge = createImBridgeService({ db, chat, engine, secret, opsLog })
+  const imBridge = createImBridgeService({ db, chat, engine, secret, opsLog, permissions })
   const scheduled = createScheduledService({ db, chat, engine, imBridge, inbox, push })
   engine.setExternalNotifier(msg => imBridge.onMessage(msg))
   return {
     db, sqlite, realtime, chat, engine, localRunner, opsLog, automation, governance, push, imBridge, permissions, inbox, audit, richIm, scheduled,
     secret, dataDir, limits: createRateLimits(options.rateLimit ?? true), secureCookies: options.secureCookies ?? false,
+    publicOrigin: (self, host, proto) => externalOrigin(self, options.trustProxy ?? false, host, proto),
     bridgePublicUrl: options.bridgePublicUrl,
   }
 }
 
 export function createApp(options: ServerOptions = {}): ChiorApp {
-  const services = createServices(options)
-  const origins = new Set(options.corsOrigins ?? ['http://localhost:5173'])
-  const allowedOrigin = (origin: string | undefined, self: string, forwardedHost?: string, forwardedProto?: string) => {
-    if (!origin || origin === self || origins.has(origin)) return true
-    if (forwardedProto === 'https' && origin === self.replace(/^http:/, 'https:')) return true
-    if (forwardedHost) {
-      const cleanHost = forwardedHost.split(',')[0]?.trim()
-      if (cleanHost && (origin === `https://${cleanHost}` || origin === `http://${cleanHost}`)) return true
-    }
-    return false
-  }
+  const defaults = ['development', 'test'].includes(process.env.NODE_ENV ?? '') ? ['http://localhost:5173'] : []
+  const origins = (options.corsOrigins ?? defaults).map(value => publicUrl(value, 'CORS_ORIGINS'))
+  const bridgePublicUrl = options.bridgePublicUrl ? publicUrl(options.bridgePublicUrl, 'BRIDGE_PUBLIC_URL') : undefined
+  if (options.secureCookies && bridgePublicUrl?.startsWith('ws:')) throw new Error('COOKIE_SECURE requires wss:// for BRIDGE_PUBLIC_URL')
+  const allowedOrigin = originPolicy(origins, options.trustProxy ?? false, options.secureCookies ?? false)
+  const services = createServices({ ...options, bridgePublicUrl })
   const uploadLimit = options.uploadLimit ?? 10 * 1024 * 1024
   const publicUploads = options.publicUploads ?? false
   const app: App = new Hono()
@@ -176,10 +176,10 @@ export function createApp(options: ServerOptions = {}): ChiorApp {
   app.notFound(c => c.json({ error: { code: 'NOT_FOUND', message: 'Endpoint not found' } }, 404))
   const browserCors = cors({
     origin: (origin, c) => allowedOrigin(
-      origin, new URL(c.req.url).origin, c.req.header('X-Forwarded-Host'), c.req.header('X-Forwarded-Proto')?.split(',')[0]?.trim(),
+      origin, new URL(c.req.url).origin, c.req.header('X-Forwarded-Host'), c.req.header('X-Forwarded-Proto'),
     ) ? origin : undefined,
     credentials: true,
-    allowMethods: ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowHeaders: ['Content-Type', 'Authorization'],
   })
   app.use('/api/*', browserCors)
@@ -193,7 +193,7 @@ export function createApp(options: ServerOptions = {}): ChiorApp {
       || /^\/api\/im-bridges\/[^/]+\/inbound$/.test(path)
     )
     if (method !== 'GET' && method !== 'HEAD' && !incomingWebhook && !allowedOrigin(
-      c.req.header('Origin'), url.origin, c.req.header('X-Forwarded-Host'), c.req.header('X-Forwarded-Proto')?.split(',')[0]?.trim(),
+      c.req.header('Origin'), url.origin, c.req.header('X-Forwarded-Host'), c.req.header('X-Forwarded-Proto'),
     )) {
       fail(403, 'ORIGIN_DENIED', 'Origin is not permitted')
     }
@@ -235,7 +235,7 @@ export function createApp(options: ServerOptions = {}): ChiorApp {
 
   app.get('/api/health', c => {
     c.header('Cache-Control', 'no-store')
-    return c.json({ ok: true as const, uptime_s: Math.floor(process.uptime()) })
+    return c.json({ ok: true as const, version: CHIORIM_VERSION, uptime_s: Math.floor(process.uptime()) })
   })
   registerAuth(app, services, optionalUser)
   const chatRoutes = registerChat(app, services)
@@ -253,7 +253,7 @@ export function createApp(options: ServerOptions = {}): ChiorApp {
   registerAudit(app, services)
   services.automation.registerRoutes(app)
   registerWebhooks(app, services)
-  registerUploads(app, services.dataDir, uploadLimit, publicUploads)
+  registerUploads(app, services, uploadLimit, publicUploads)
   const defaultWebDir = import.meta.url.includes('/$bunfs/')
     ? resolve(process.cwd(), 'web')
     : fileURLToPath(new URL('../../web/dist', import.meta.url))

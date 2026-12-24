@@ -234,7 +234,7 @@ test('accepts source names with blank browser MIME and keeps explicit MIME intac
 })
 
 test('permits HTTPS reverse-proxy Origin via X-Forwarded headers while rejecting foreign Origins', async () => {
-  const h = await harness()
+  const h = await harness({ trustProxy: true })
   const admin = await h.person('admin')
   const okProxy = await h.raw('PATCH', '/api/users/me', admin.token, { bio: 'via-proxy' }, {
     Origin: 'https://chat.example.com',

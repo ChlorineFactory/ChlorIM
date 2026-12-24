@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { Brain, Check, ChevronDown, Layers, Quote, Scale, Sparkles, Square, Wrench } from 'lucide-svelte'
+  import { Check, Layers, Quote, Scale, Sparkles } from 'lucide-svelte'
   import type { Attachment as FileAttachment, Message } from '@chiorim/shared'
   import { errorText, synthesizeCouncil } from '$lib/api'
   import { extractMessageArtifacts } from '$lib/artifacts'
   import { formatTime } from '$lib/format'
   import type { Workspace } from '$lib/stores/workspace.svelte'
+  import AgentRun from './AgentRun.svelte'
   import Avatar from './Avatar.svelte'
   import Markdown from './Markdown.svelte'
 
@@ -26,7 +27,7 @@
   function adopt(msg: Message) {
     const author = workspace.directory[msg.author_id] ?? msg.author
     const snippet = `采纳 @${author.username} 的方案：\n> ${msg.content.slice(0, 600).replace(/\n/g, '\n> ')}\n\n`
-    workspace.appendDraft(msg.channel_id, msg.thread_root_id, snippet)
+    workspace.drafts.append(msg.channel_id, msg.thread_root_id, snippet)
     workspace.toast(`已采纳 ${author.display_name} 的方案到输入框`, 'success')
   }
 
@@ -64,8 +65,6 @@
   <div class="council-grid">
     {#each messages as msg (msg.id)}
       {@const author = workspace.directory[msg.author_id] ?? msg.author}
-      {@const thinking = msg.blocks.filter(b => b.type === 'thinking').map(b => b.text).join('\n')}
-      {@const tools = msg.blocks.filter(b => b.type === 'tool_call')}
       {@const arts = extractMessageArtifacts(msg)}
       <article class="council-card" data-message-id={msg.id}>
         <div class="council-card-head">
@@ -74,39 +73,14 @@
             <strong>{author.display_name}</strong>
             <small>@{author.username} · {formatTime(msg.created_at)}</small>
           </div>
-          {#if msg.status === 'streaming'}
-            <button type="button" class="button quiet compact" onclick={() => void workspace.abort(msg.id)}>
-              <Square size={10} /> 停止
-            </button>
-          {:else if msg.status === 'done'}
+          {#if msg.status === 'done'}
             <span class="council-done"><Check size={12} /></span>
           {/if}
         </div>
 
         <div class="council-card-body">
-          {#if thinking}
-            <details class="thinking">
-              <summary><Brain size={13} /> 思考过程 <ChevronDown size={12} /></summary>
-              <div>{thinking}</div>
-            </details>
-          {/if}
-          {#if tools.length}
-            <details class="tool-group">
-              <summary><Wrench size={12} /> 工具调用（{tools.length} 项）<ChevronDown size={12} /></summary>
-              <div class="tool-group-body">
-                {#each tools as tool (tool.id)}
-                  <div class="council-tool-line"><code>{tool.name}</code> · {tool.status}</div>
-                {/each}
-              </div>
-            </details>
-          {/if}
-          {#if msg.content}
-            <Markdown content={msg.content} />
-          {:else if msg.status === 'streaming'}
-            <div class="stream-state"><span class="stream-caret"></span> 正在生成…</div>
-          {:else if msg.status === 'error'}
-            <p class="danger-text">{msg.error_message || '生成失败'}</p>
-          {/if}
+          <AgentRun message={msg} {workspace} />
+          {#if msg.content}<Markdown content={msg.content} />{/if}
         </div>
 
         {#if msg.status === 'done'}

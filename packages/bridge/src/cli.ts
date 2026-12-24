@@ -5,11 +5,11 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Command } from 'commander'
 import { defaultConfig, pathsFor, readConfig, saveConfig, agentSchema } from './config.js'
-import { daemonPid, reloadDaemon, startDaemon } from './daemon.js'
+import { BRIDGE_VERSION, daemonPid, reloadDaemon, startDaemon } from './daemon.js'
 import { installService, restartService, uninstallService } from './service.js'
 
 const program = new Command().name('chior-bridge').description('Run local Agent connections for ChiorIM')
-  .version('0.1.0').option('--config <path>', 'Bridge configuration file', defaultConfig)
+  .version(BRIDGE_VERSION).option('--config <path>', 'Bridge configuration file', defaultConfig)
 const paths = () => pathsFor(program.opts<{ config: string }>().config)
 
 type AddOptions = {

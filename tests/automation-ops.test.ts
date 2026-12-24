@@ -1,7 +1,7 @@
 import { once } from 'node:events'
 import { expect, test, vi } from 'vitest'
 import type {
-  Automation, AutomationRun, BotWriteResponse, Channel, Message, MessagePage,
+  Automation, AutomationRun, BotWriteResponse, BridgeDevice, Channel, Message, MessagePage,
   OpsLogEntry, OpsOverview, Provider, Webhook,
 } from '@chiorim/shared'
 import { nextCronTime, parseCronExpr } from '../apps/server/src/automation.js'
@@ -161,7 +161,7 @@ test('reports Bridge telemetry metrics, ring-buffer logs, and exports online SQL
   // Admin Ops Overview should reflect live device + metrics
   await vi.waitFor(async () => {
     const overview = await h.api<OpsOverview>('GET', '/api/admin/ops/overview', admin.token)
-    expect(overview.version).toBe('1.1.0')
+    expect(overview.version).toBe('1.2.0')
     const dev = overview.devices.find(d => d.bot_id === bridgeBot.user_id)
     expect(dev?.online).toBe(true)
     expect(dev?.hostname).toBe('mac-mini-01')
@@ -173,6 +173,13 @@ test('reports Bridge telemetry metrics, ring-buffer logs, and exports online SQL
   // Logs should record bridge connection
   const logs = await h.api<OpsLogEntry[]>('GET', '/api/admin/ops/logs?category=bridge', admin.token)
   expect(logs.some(entry => entry.category === 'bridge' && entry.message.includes('mac-mini-01'))).toBe(true)
+
+  // Member inventory must never inherit the admin-only resource snapshot.
+  const inventory = await h.api<BridgeDevice[]>('GET', '/api/bridges', member.token)
+  const publicDevice = inventory.find(d => d.bot_id === bridgeBot.user_id)
+  expect(publicDevice).toMatchObject({ online: true, hostname: 'mac-mini-01', driver: 'codex' })
+  expect(publicDevice).not.toHaveProperty('metrics')
+  expect(publicDevice).not.toHaveProperty('version')
 
   // Non-admin must be blocked from ops & backup
   await h.api('GET', '/api/admin/ops/overview', member.token, undefined, 403)

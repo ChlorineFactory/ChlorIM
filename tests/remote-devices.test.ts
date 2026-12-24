@@ -1,8 +1,9 @@
+import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import type { BotWriteResponse, BridgeDevice, BridgeFsList, Channel, Message, MessagePage, Workspace } from '@chiorim/shared'
+import type { BotWriteResponse, BridgeDevice, BridgeFsList, Channel, CodeTreeResponse, GitDiffResponse, GitStatusResponse, Message, MessagePage, OpsOverview, Workspace } from '@chiorim/shared'
 import { pathsFor, saveConfig } from '../packages/bridge/src/config.js'
 import { startDaemon } from '../packages/bridge/src/daemon.js'
 import { cleanup, harness } from './support.js'
@@ -78,6 +79,16 @@ test('browses remote Bridge device folders inside allowed_roots and queues/drain
   expect(dev.hostname).toBeTruthy()
   expect(dev.allowed_roots).toContain(realpathSync(projectsRoot))
 
+  const deviceStats = await waitFor(async () => {
+    const data = await h.api<OpsOverview>('GET', '/api/admin/ops/overview', owner.token)
+    const current = data.devices.find(d => d.bot_id === bot.user_id)
+    return current?.metrics ? current : undefined
+  })
+  expect(deviceStats.metrics?.disk_free_mb).toBeGreaterThanOrEqual(0)
+  expect(deviceStats.driver).toBe(dev.driver)
+  expect(deviceStats.allowed_roots).toEqual(dev.allowed_roots)
+  expect(dev).not.toHaveProperty('metrics')
+
   // List top-level roots
   const topFs = await h.api<BridgeFsList>('GET', `/api/bridges/${bot.user_id}/fs`, owner.token)
   expect(topFs.path).toBe('')
@@ -111,6 +122,27 @@ test('browses remote Bridge device folders inside allowed_roots and queues/drain
   }, 201)
   expect(webChannel.effective_work_dir).toBe(`${realpathSync(appDir)}/web`)
 
+  // A project channel may be rooted below the repository that owns the files.
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: appDir })
+  git('init', '-b', 'main')
+  mkdirSync(join(webDir, 'src'))
+  const file = join(webDir, 'src', '界面.ts')
+  writeFileSync(file, 'original\n')
+  git('add', 'web')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.org', 'commit', '-m', 'initial')
+  writeFileSync(file, 'updated\n')
+  writeFileSync(join(appDir, 'outside.txt'), 'other project')
+  const base = '/api/channels/' + webChannel.id
+  const tree = await h.api<CodeTreeResponse>('GET', base + '/code/tree?path=src', owner.token)
+  expect(tree.entries[0].rel_path).toBe('src/界面.ts')
+  const status = await h.api<GitStatusResponse>('GET', base + '/git/status', owner.token)
+  expect(status.channel_prefix).toBe('web/')
+  expect(status.files).toHaveLength(1)
+  await h.api('POST', base + '/git/stage', owner.token, { all: true }, 400)
+  expect(status.files[0].path).toBe('web/src/界面.ts')
+  const diff = await h.api<GitDiffResponse>('GET', base + '/git/diff?path=' + encodeURIComponent(status.files[0].path), owner.token)
+  expect(diff.diff).toContain('+updated')
+
   // 3. Take device offline: browsing returns 503, mentioning queues tasks
   await daemon.stop()
   await waitFor(async () => {
@@ -118,6 +150,9 @@ test('browses remote Bridge device folders inside allowed_roots and queues/drain
     return list.find(d => d.bot_id === bot.user_id && !d.online) ? true : undefined
   })
   await h.api('GET', `/api/bridges/${bot.user_id}/fs`, owner.token, undefined, 503)
+
+  const offlineOverview = await h.api<OpsOverview>('GET', '/api/admin/ops/overview', owner.token)
+  expect(offlineOverview.devices.find(d => d.bot_id === bot.user_id)).toMatchObject({ online: false, metrics: null })
 
   // Queue two tasks while offline; cancel the second one
   await h.api<Message>('POST', `/api/channels/${webChannel.id}/messages`, owner.token, { content: '@devbox first task' }, 201)

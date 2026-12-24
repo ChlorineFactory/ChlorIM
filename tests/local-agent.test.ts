@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { expect, test, vi } from 'vitest'
@@ -166,7 +166,10 @@ test('runs same-host local agent directly without chior-bridge, supports folder 
   await h.api('PUT', `/api/channels/${room.id}/session-models/${bot.user_id}`, admin.token, {
     model: 'vendor/codex-compatible', reasoning_effort: 'high',
   })
-  await h.api('POST', `/api/channels/${room.id}/messages`, admin.token, { content: '@local_codex follow-up' }, 201)
+  await h.api('POST', `/api/channels/${room.id}/messages`, admin.token, {
+    content: '@local_codex follow-up',
+    code_quotes: [{ type: 'code_quote', rel_path: '目录/a.ts', start_line: 2, end_line: 3, language: 'ts', snippet: 'one\ntwo' }],
+  }, 201)
   let secondReply: Message | undefined
   await vi.waitFor(async () => {
     const page = await h.api<{ messages: Message[] }>('GET', `/api/channels/${room.id}/messages`, admin.token)
@@ -174,6 +177,7 @@ test('runs same-host local agent directly without chior-bridge, supports folder 
     expect(secondReply).toBeDefined()
   }, { timeout: 5000 })
   expect(JSON.parse(secondReply!.content)).toMatchObject({
+    prompt: '@local_codex follow-up\n[Code quote: 目录/a.ts#L2-L3]\none\ntwo\n[/Code quote]',
     resumed: 'thr_local_1', model: 'vendor/codex-compatible', reasoning: 'model_reasoning_effort="high"',
   })
 
@@ -284,6 +288,8 @@ process.stdin.on('data', chunk => { stdin += chunk })
 process.stdin.on('end', async () => {
   const base = process.env.CHIORIM_URL
   const token = process.env.CHIORIM_TOKEN
+  if (process.env.APP_SECRET || process.env.DATABASE_PATH) throw new Error('Server-only environment leaked')
+  require('node:fs').writeFileSync('test-token', token, { mode: 0o600 })
   const wsId = process.env.CHIORIM_WORKSPACE_ID
   const triggerId = process.env.CHIORIM_TRIGGER_MESSAGE_ID
   const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }
@@ -309,7 +315,7 @@ process.stdin.on('end', async () => {
       enabled: true,
       allowedRoots: [home],
       defaultCwd: home,
-      env: { PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}` },
+      env: { APP_SECRET: 'server-only', DATABASE_PATH: 'private.db', PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}` },
     },
   })
   const admin = await h.person('admin')
@@ -355,5 +361,7 @@ process.stdin.on('end', async () => {
     expect(msgs.messages.some(m => m.content === 'Welcome to #ai-lab')).toBe(true)
     const triggerMsg = await h.api<Message>('GET', `/api/messages/${trigger.id}`, admin.token)
     expect(triggerMsg.reactions).toContainEqual(expect.objectContaining({ emoji: '👀', count: 1 }))
+    const token = readFileSync(join(home, 'test-token'), 'utf8')
+    expect((await h.raw('GET', '/api/channels', token)).status).toBe(401)
   }, { timeout: 5000 })
 })

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { CHIORIM_VERSION } from '@chiorim/shared'
 import { StringDecoder } from 'node:string_decoder'
 import { createTools, tools } from './tools.js'
 
@@ -36,7 +37,7 @@ async function receive(line: string) {
     if (typeof version !== 'string') { failure(id, -32602, 'protocolVersion is required'); return }
     initialized = true
     success(id, { protocolVersion: versions.includes(version) ? version : versions[0],
-      capabilities: { tools: {} }, serverInfo: { name: 'chiorim', version: '0.2.0' } })
+      capabilities: { tools: {} }, serverInfo: { name: 'chiorim', version: CHIORIM_VERSION } })
     return
   }
   if (value.method === 'ping') { success(id, {}); return }

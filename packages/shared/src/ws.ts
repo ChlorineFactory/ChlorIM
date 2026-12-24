@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import {
   bridgeFsEntrySchema, channelSchema, contextEntrySchema, idSchema, inboxItemSchema, memberSchema, messageSchema, modelIdSchema,
-  promptBlockSchema, reactionSummarySchema, reasoningEffortSchema, runtimeModelCatalogSchema, runtimeSchema, senderSchema, toolSchema, userSchema, workspaceSchema,
+  promptBlockSchema, reactionSummarySchema, reasoningEffortSchema, runtimeModelCatalogSchema, runtimeSchema, senderSchema, steerRequestSchema, steerResultSchema, toolSchema, userSchema, workspaceSchema,
 } from './domain.js'
 import { hasMessageContent, messageFields } from './rest.js'
 
@@ -70,6 +70,8 @@ const bridgeTreeEntry = z.object({
 export const bridgeUpSchema = z.discriminatedUnion('type', [
   runtimeSchema.extend({ type: z.literal('bridge.hello') }),
   z.object({ type: z.literal('models.list.result'), request_id: idSchema, catalog: runtimeModelCatalogSchema.nullable() }),
+  z.object({ type: z.literal('run.steer.ready'), run_id: idSchema }),
+  z.object({ type: z.literal('run.steer.result'), request_id: idSchema, status: steerResultSchema }),
   deltaSchema.extend({ type: z.literal('run.delta'), run_id: idSchema }),
   z.object({ type: z.literal('run.done'), run_id: idSchema, external_session_id: externalSession.optional() }),
   z.object({ type: z.literal('run.error'), run_id: idSchema, error: z.string().min(1).max(4000) }),
@@ -101,6 +103,7 @@ export const bridgeUpSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('git.exec.result'),
+    channel_prefix: z.string().max(4096).optional(),
     request_id: idSchema,
     ok: z.boolean(),
     stdout: z.string().max(2_097_152),
@@ -119,7 +122,7 @@ export const bridgeUpSchema = z.discriminatedUnion('type', [
 ]).refine(value => value.type !== 'run.delta' || validDelta(value))
 
 export const runStartSchema = z.object({
-  type: z.literal('run.start'), run_id: idSchema, message_id: idSchema, ...scope,
+  type: z.literal('run.start'), pi_steering: z.boolean().optional(), run_id: idSchema, message_id: idSchema, ...scope,
   scope_key: z.string().min(1).max(256), prompt: z.string(), context: z.array(contextEntrySchema),
   channel_context: z.string().optional(),
   work_dir: z.string().max(4096).optional(),
@@ -129,6 +132,7 @@ export const runStartSchema = z.object({
 export const bridgeDownSchema = z.discriminatedUnion('type', [
   senderSchema.omit({ id: true }).extend({ type: z.literal('bridge.welcome'), bot_id: idSchema }),
   runStartSchema,
+  z.object({ type: z.literal('run.steer'), request_id: idSchema, run_id: idSchema, instruction: steerRequestSchema }),
   z.object({
     type: z.literal('run.input'),
     run_id: idSchema,

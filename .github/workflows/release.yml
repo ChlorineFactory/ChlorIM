@@ -7,8 +7,7 @@ on:
   pull_request:
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   verify:
@@ -24,8 +23,18 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm test
+      - name: Check production entry points, restart and offline restore
+        run: pnpm test:release
+      - name: Test Compose with a disposable image, project and volume
+        run: pnpm test:release --docker
+      - run: pnpm exec playwright install --with-deps chromium --only-shell
+      - name: Chromium smoke and regression tests against the production build
+        run: pnpm exec playwright test --reporter=line
 
   docker:
+    permissions:
+      contents: read
+      packages: write
     needs: verify
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -65,6 +74,8 @@ jobs:
         include:
           - os: ubuntu-latest
             label: linux-x64
+          - os: ubuntu-24.04-arm
+            label: linux-arm64
           - os: macos-latest
             label: darwin-arm64
     runs-on: ${{ matrix.os }}
@@ -79,6 +90,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: node scripts/build-binaries.mjs
+      - name: Verify packaged server, Bridge, MCP, web files and checksums
+        run: pnpm test:release --bundle=release/${{ matrix.label }}
       - name: Archive release bundle
         shell: bash
         run: |
@@ -90,14 +103,32 @@ jobs:
           retention-days: 1
 
   release:
-    needs: binaries
+    permissions:
+      contents: write
+    needs: [binaries, docker]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          pattern: chiorim-*
           path: dist-artifacts
           merge-multiple: true
+      - name: Verify archive set and prepare release notes
+        shell: bash
+        run: |
+          set -eu
+          (cd dist-artifacts && shasum -a 256 chiorim-{darwin-arm64,linux-arm64,linux-x64}.tar.gz > SHA256SUMS.txt)
+          awk -v tag="$GITHUB_REF_NAME" '/^## / {if (found) exit; found = ($2 == tag); next} found {print}' CHANGELOG.md > release-notes.md
+          test -s release-notes.md
+          printf '\n### 部署与校验\n\n- [部署手册](%s/blob/%s/docs/DEPLOYMENT.md) · [备份与回退](%s/blob/%s/docs/BACKUP_RESTORE.md)\n' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" >> release-notes.md
+          printf -- '- Docker：`ghcr.io/%s:%s`（linux/amd64、linux/arm64）\n- 下载平台压缩包及 `SHA256SUMS.txt`，核对摘要后再解压。\n' "$(echo "$GITHUB_REPOSITORY" | tr A-Z a-z)" "${GITHUB_REF_NAME#v}" >> release-notes.md
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist-artifacts/*.tar.gz
+          name: ChiorIM ${{ github.ref_name }}
+          body_path: release-notes.md
+          fail_on_unmatched_files: true
+          files: |
+            dist-artifacts/*.tar.gz
+            dist-artifacts/SHA256SUMS.txt
